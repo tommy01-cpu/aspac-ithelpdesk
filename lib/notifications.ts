@@ -318,7 +318,7 @@ export const notifyApprovalRequired = async (requestData: any, templateData: any
     // Generate base URL and request URLs
     const baseUrl = getBaseUrl();
     const requestUrl = `${baseUrl}/requests/view/${requestId}`;
-    const approvalUrl = `${baseUrl}/requests/view/${requestId}`;
+    const approvalUrl = `${baseUrl}/requests/approvals/${requestId}`;
     const encodedRequestUrl = encodeURIComponent(requestUrl);
     const encodedApprovalUrl = encodeURIComponent(approvalUrl);
 
@@ -767,6 +767,19 @@ export const sendApprovalOutcomeNotification = async (
     const rawRequestDescription = (requestData.formData as any)?.['9'] || 'No description provided';
     const requestDescription = rawRequestDescription; // Keep base64 images in emails
 
+    // Get emails to notify from formData['10']
+    const emailsToNotify = (() => {
+      const emailField = (requestData.formData as any)?.['10'] || [];
+      if (Array.isArray(emailField)) {
+        return emailField.filter((email: string) => email && email.trim());
+      } else if (typeof emailField === 'string' && emailField.trim()) {
+        return emailField.split(',').map((email: string) => email.trim()).filter((email: string) => email);
+      }
+      return [];
+    })();
+
+    console.log('📧 Emails to notify (CC):', emailsToNotify);
+
     // Generate base URL and request URLs
     const baseUrl = getBaseUrl();
     const requestUrl = `${baseUrl}/requests/view/${requestId}`;
@@ -791,6 +804,7 @@ export const sendApprovalOutcomeNotification = async (
       Request_Link: requestUrl,
       Base_URL: baseUrl,
       Encoded_Request_URL: encodedRequestUrl,
+      Emails_To_Notify: emailsToNotify.join(', '), // ✅ Add emails to notify for CC field
     };
 
     // Send email notification to requester

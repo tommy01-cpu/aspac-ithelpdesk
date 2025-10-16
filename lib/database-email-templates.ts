@@ -682,6 +682,7 @@ export const sendRequestApprovedRejectedEmail = async (
     
     const result = await sendEmail({
       to: requesterEmail,
+      cc: emailContent.cc, // ✅ Include CC from template (for Email To Notify list)
       subject: emailContent.subject,
       message: emailContent.textContent,
       htmlMessage: emailContent.htmlContent,

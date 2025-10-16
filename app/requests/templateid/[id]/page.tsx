@@ -306,15 +306,18 @@ const ApproverTagSelect: React.FC<ApproverTagSelectProps> = ({
     if (searchInput.trim()) {
       const filtered = users
         .filter(user => {
+          // Only include users with isServiceApprover flag
+          const isApprover = user.isServiceApprover === true;
           const isNotSelected = !selectedApproverIds.includes(String(user.id));
           const matchesSearch = (
             user.emp_fname?.toLowerCase().includes(searchInput.toLowerCase()) ||
             user.emp_lname?.toLowerCase().includes(searchInput.toLowerCase()) ||
+            user.emp_email?.toLowerCase().includes(searchInput.toLowerCase()) ||
             user.email?.toLowerCase().includes(searchInput.toLowerCase()) ||
             user.department?.toLowerCase().includes(searchInput.toLowerCase())
           );
           
-          return isNotSelected && matchesSearch;
+          return isApprover && isNotSelected && matchesSearch;
         })
         .slice(0, 5);
         
@@ -1380,6 +1383,7 @@ export default function RequestPage() {
 
   const fetchAllUsers = async () => {
     try {
+      // Fetch ALL users for email notifications (not just approvers)
       const response = await fetch('/api/users');
       if (response.ok) {
         const data = await response.json();

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { Prisma } from '@prisma/client';
 
 export async function GET(request: NextRequest) {
   try {
@@ -65,13 +66,13 @@ export async function GET(request: NextRequest) {
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id
+              equals: user.id // Use user.id, not technician.id
             }
           },
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id.toString()
+              equals: user.id.toString() // Use user.id, not technician.id
             }
           }
         ],
@@ -87,42 +88,86 @@ export async function GET(request: NextRequest) {
     });
 
     // Get ALL overdue requests in system (not filtered by technician)
+    // Overdue = request status is 'open' only AND due date exists AND due date has passed
     const overdueRequests = await prisma.request.count({
       where: {
-        status: {
-          in: ['open', 'on_hold'] // Active statuses only
-        },
-        formData: {
-          path: ['slaDueDate'],
-          lt: today.toISOString()
-        }
-      }
-    });
-
-    // Get MY overdue requests assigned to current technician 
-    const myOverdueRequests = await prisma.request.count({
-      where: {
-        OR: [
+        status: 'open',
+        AND: [
           {
-            formData: {
-              path: ['assignedTechnicianId'],
-              equals: technician.id
+            NOT: {
+              OR: [
+                {
+                  formData: {
+                    path: ['slaDueDate'],
+                    equals: Prisma.AnyNull
+                  }
+                },
+                {
+                  formData: {
+                    path: ['slaDueDate'],
+                    equals: ''
+                  }
+                }
+              ]
             }
           },
           {
             formData: {
-              path: ['assignedTechnicianId'],
-              equals: technician.id.toString()
+              path: ['slaDueDate'],
+              lt: today.toISOString()
             }
           }
-        ],
-        status: {
-          in: ['open', 'on_hold'] // Active statuses only
-        },
-        formData: {
-          path: ['slaDueDate'],
-          lt: today.toISOString()
-        }
+        ]
+      }
+    });
+
+    // Get MY overdue requests assigned to current technician 
+    // Overdue = request status is 'open' only AND due date exists AND due date has passed
+    const myOverdueRequests = await prisma.request.count({
+      where: {
+        status: 'open',
+        AND: [
+          {
+            OR: [
+              {
+                formData: {
+                  path: ['assignedTechnicianId'],
+                  equals: user.id
+                }
+              },
+              {
+                formData: {
+                  path: ['assignedTechnicianId'],
+                  equals: user.id.toString()
+                }
+              }
+            ]
+          },
+          {
+            NOT: {
+              OR: [
+                {
+                  formData: {
+                    path: ['slaDueDate'],
+                    equals: Prisma.AnyNull
+                  }
+                },
+                {
+                  formData: {
+                    path: ['slaDueDate'],
+                    equals: ''
+                  }
+                }
+              ]
+            }
+          },
+          {
+            formData: {
+              path: ['slaDueDate'],
+              lt: today.toISOString()
+            }
+          }
+        ]
       }
     });
 
@@ -133,13 +178,13 @@ export async function GET(request: NextRequest) {
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id
+              equals: user.id // Use user.id, not technician.id
             }
           },
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id.toString()
+              equals: user.id.toString() // Use user.id, not technician.id
             }
           }
         ],
@@ -156,13 +201,13 @@ export async function GET(request: NextRequest) {
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id
+              equals: user.id // Use user.id, not technician.id
             }
           },
           {
             formData: {
               path: ['assignedTechnicianId'],
-              equals: technician.id.toString()
+              equals: user.id.toString() // Use user.id, not technician.id
             }
           }
         ],

@@ -49,6 +49,7 @@ export async function GET() {
         selectedFields: template.selectedFields,
         filters: template.filters,
         isShared: template.isShared,
+        folderId: template.folder_id,
         createdAt: template.createdAt,
         updatedAt: template.updatedAt,
         isOwner: template.createdBy === parseInt(session.user.id.toString()),
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
     }
 
     const body = await request.json();
-    const { name, description, selectedFields, filters, isShared } = body;
+    const { name, description, selectedFields, filters, isShared, folderId } = body;
 
     // Validation
     if (!name || !selectedFields || selectedFields.length === 0) {
@@ -113,6 +114,7 @@ export async function POST(request: Request) {
         selectedFields,
         filters: filters || {},
         isShared: Boolean(isShared),
+        folder_id: folderId ? parseInt(folderId) : null,
         createdBy: parseInt(session.user.id.toString())
       },
       include: {

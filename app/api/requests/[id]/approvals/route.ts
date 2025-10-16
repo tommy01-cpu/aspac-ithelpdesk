@@ -166,6 +166,33 @@ export async function POST(
       return NextResponse.json({ error: 'No users provided' }, { status: 400 });
     }
 
+    // Validate that all users have isServiceApprover flag set to true
+    const userIds = users.map(u => u.userId);
+    const validApprovers = await prisma.users.findMany({
+      where: {
+        id: { in: userIds },
+        isServiceApprover: true,
+        emp_status: 'active'
+      },
+      select: {
+        id: true,
+        emp_fname: true,
+        emp_lname: true,
+        emp_email: true
+      }
+    });
+
+    // Check if all provided users are valid approvers
+    const validApproverIds = validApprovers.map(a => a.id);
+    const invalidUsers = users.filter(u => !validApproverIds.includes(u.userId));
+    
+    if (invalidUsers.length > 0) {
+      const invalidNames = invalidUsers.map(u => u.name).join(', ');
+      return NextResponse.json({ 
+        error: `The following users are not authorized as approvers: ${invalidNames}. Only users with approver access can be added.` 
+      }, { status: 400 });
+    }
+
     // Get the current user
     const currentUser = await prisma.users.findFirst({
       where: { emp_email: session.user.email },
@@ -239,6 +266,49 @@ export async function POST(
         actorId: currentUser.id,
         details: `Added ${users.length} approver(s) to Level ${users[0].level}`,
       });
+
+      // If request status is "open", change to "for_approval" and remove SLA
+      if (existingRequest.status === 'open') {
+        // Get current formData and remove SLA-related fields
+        const currentFormData = (existingRequest.formData as any) || {};
+        
+        // Remove all SLA-related fields from formData
+        const updatedFormData = { ...currentFormData };
+        delete updatedFormData.slaId;
+        delete updatedFormData.slaStop;
+        delete updatedFormData.slaHours;
+        delete updatedFormData.slaSource;
+        delete updatedFormData.slaDueDate;
+        delete updatedFormData.slaStartAt;
+        delete updatedFormData.assignedDate;
+        delete updatedFormData.remainingSla;
+        delete updatedFormData.slaResumedAt;
+        delete updatedFormData.slaStoppedAt;
+        delete updatedFormData.slaStopReason;
+        delete updatedFormData.slaCalculatedAt;
+        delete updatedFormData.assignedTechnicianId;
+        delete updatedFormData.assignedTechnicianEmail;
+        
+        // Update status to for_approval and update formData
+        await tx.request.update({
+          where: { id: requestId },
+          data: {
+            status: 'for_approval',
+            formData: updatedFormData,
+            updatedAt: philippineTime
+          }
+        });
+
+        // Log the status change
+        await addHistory(tx as any, {
+          requestId: requestId,
+          action: 'Status Changed',
+          actorName: `${currentUser.emp_fname} ${currentUser.emp_lname}`,
+          actorType: 'user',
+          actorId: currentUser.id,
+          details: `Status changed from Open to For Approval due to adding approvers. SLA timers removed.`,
+        });
+      }
 
       return createdApprovals;
     });

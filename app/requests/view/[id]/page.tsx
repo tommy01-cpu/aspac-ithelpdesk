@@ -32,6 +32,7 @@ import {
   Edit,
   Reply,
   X,
+  Trash2,
   ChevronDown,
   ChevronUp,
   Upload,
@@ -519,6 +520,22 @@ export default function RequestViewPage() {
   const [userSearchTerm, setUserSearchTerm] = useState('');
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [addingApprovers, setAddingApprovers] = useState(false);
+  const [showApproverDropdown, setShowApproverDropdown] = useState(false);
+  
+  // Additional email notifications for Add Approver
+  const [additionalEmails, setAdditionalEmails] = useState<string[]>([]);
+  const [newEmailInput, setNewEmailInput] = useState('');
+  const [newEmailError, setNewEmailError] = useState('');
+
+  // Add Email Notification modal states (for Details tab)
+  const [showAddEmailModal, setShowAddEmailModal] = useState(false);
+  const [emailsToNotify, setEmailsToNotify] = useState<string[]>([]);
+  const [emailToAdd, setEmailToAdd] = useState('');
+  const [emailAddError, setEmailAddError] = useState('');
+  const [savingEmails, setSavingEmails] = useState(false);
+  const [emailSuggestions, setEmailSuggestions] = useState<any[]>([]);
+  const [showEmailSuggestions, setShowEmailSuggestions] = useState(false);
+  const [allUsersForEmail, setAllUsersForEmail] = useState<any[]>([]);
 
   // Edit request states
   const [showEditModal, setShowEditModal] = useState(false);
@@ -585,6 +602,11 @@ export default function RequestViewPage() {
 
   // Close request loading state
   const [isClosingRequest, setIsClosingRequest] = useState(false);
+
+  // Send for Approval states
+  const [showSendApprovalModal, setShowSendApprovalModal] = useState(false);
+  const [sendingApproval, setSendingApproval] = useState(false);
+  const [approvalLevelToSend, setApprovalLevelToSend] = useState<number | null>(null);
 
   // Resolution attachment deletion - mark for deletion (don't delete until save)
   const handleDeleteResolutionAttachment = async (attachmentId: string, attachmentName: string) => {
@@ -725,17 +747,24 @@ export default function RequestViewPage() {
 
   // Debounced user search effect
   useEffect(() => {
-    if (!userSearchTerm.trim()) {
-      setAvailableUsers([]);
-      return;
-    }
-
     const timeoutId = setTimeout(() => {
-      searchUsers(userSearchTerm);
+      if (userSearchTerm.trim()) {
+        searchUsers(userSearchTerm);
+      } else {
+        // If no search term, load initial approvers
+        loadInitialApprovers();
+      }
     }, 300); // 300ms debounce delay
 
     return () => clearTimeout(timeoutId);
   }, [userSearchTerm, approvals, selectedUsers, session]);
+
+  // Load initial approvers when modal opens
+  useEffect(() => {
+    if (showAddApprovalModal && !userSearchTerm.trim()) {
+      loadInitialApprovers();
+    }
+  }, [showAddApprovalModal]);
 
   // Initialize work log owner with current user when modal opens
   useEffect(() => {
@@ -748,6 +777,70 @@ export default function RequestViewPage() {
       setWlOwnerId(currentUserId);
     }
   }, [showWorkLogModal, session?.user]);
+
+  // Initialize emailsToNotify when request data is loaded
+  useEffect(() => {
+    if (requestData?.formData?.['10']) {
+      const emailsToNotify = requestData.formData['10'];
+      const emailList = Array.isArray(emailsToNotify) 
+        ? emailsToNotify 
+        : typeof emailsToNotify === 'string' && emailsToNotify.trim()
+        ? emailsToNotify.split(',').map(e => e.trim())
+        : [];
+      setEmailsToNotify(emailList);
+    } else {
+      setEmailsToNotify([]);
+    }
+  }, [requestData]);
+
+  // Load all users when email modal opens
+  useEffect(() => {
+    if (showAddEmailModal && allUsersForEmail.length === 0) {
+      const loadUsers = async () => {
+        try {
+          const response = await fetch('/api/users');
+          if (response.ok) {
+            const data = await response.json();
+            setAllUsersForEmail(data.users || []);
+          }
+        } catch (error) {
+          console.error('Error loading users for email suggestions:', error);
+        }
+      };
+      loadUsers();
+    }
+  }, [showAddEmailModal, allUsersForEmail.length]);
+
+  // Filter email suggestions based on input
+  useEffect(() => {
+    if (emailToAdd.trim() && allUsersForEmail.length > 0) {
+      const searchTerm = emailToAdd.toLowerCase();
+      const filtered = allUsersForEmail
+        .filter(user => {
+          // Must have email and not already in the list
+          if (!user.emp_email || emailsToNotify.includes(user.emp_email)) {
+            return false;
+          }
+          
+          // Match against name, email, or department
+          const matchesSearch = (
+            user.emp_fname?.toLowerCase().includes(searchTerm) ||
+            user.emp_lname?.toLowerCase().includes(searchTerm) ||
+            user.emp_email?.toLowerCase().includes(searchTerm) ||
+            user.department?.toLowerCase().includes(searchTerm)
+          );
+          
+          return matchesSearch;
+        })
+        .slice(0, 10); // Limit to 10 suggestions
+      
+      setEmailSuggestions(filtered);
+      setShowEmailSuggestions(filtered.length > 0);
+    } else {
+      setEmailSuggestions([]);
+      setShowEmailSuggestions(false);
+    }
+  }, [emailToAdd, allUsersForEmail, emailsToNotify]);
 
   const fetchRequestData = async () => {
     try {
@@ -1968,41 +2061,18 @@ export default function RequestViewPage() {
   };
 
   // Add approval functions
-  const searchUsers = async (searchTerm: string) => {
-    if (!searchTerm || searchTerm.length < 1) {
-      setAvailableUsers([]);
-      return;
-    }
-
+  const loadInitialApprovers = async () => {
     setLoadingUsers(true);
     try {
-      const response = await fetch(`/api/users?search=${encodeURIComponent(searchTerm)}`);
+      const response = await fetch('/api/users/approvers');
       if (response.ok) {
-        const data = await response.json();
+        const approvers = await response.json();
         
-        // Get ALL approver IDs from the current request (all levels)
-        const allApproverIds = approvals
-          .map((app: any) => app.approverId)
-          .filter(Boolean);
-        
-        // Get already selected user IDs
+        // Get already selected user IDs (only exclude from dropdown if already selected in modal)
         const selectedUserIds = selectedUsers.map(user => user.id);
         
-        // Filter out users who are:
-        // 1. Current user
-        // 2. Already in ANY approval level for this request
-        // 3. Already selected in the modal
-        const filteredUsers = (data.users || []).filter((user: any) => {
-          // Exclude current user
-          if (session?.user?.email && user.emp_email === session.user.email) {
-            return false;
-          }
-          
-          // Exclude users already in ANY approval level of this request
-          if (allApproverIds.includes(user.id)) {
-            return false;
-          }
-          
+        // Only filter out users already selected in the modal (during this session)
+        const filteredUsers = (approvers || []).filter((user: any) => {
           // Exclude users already selected in the modal
           if (selectedUserIds.includes(user.id)) {
             return false;
@@ -2010,8 +2080,75 @@ export default function RequestViewPage() {
           
           return true;
         });
+
+        // Convert to the expected format
+        const formattedUsers = filteredUsers.map((user: any) => ({
+          id: user.id,
+          emp_fname: user.name.split(' ')[0] || '',
+          emp_lname: user.name.split(' ').slice(1).join(' ') || '',
+          emp_email: user.email,
+          department: user.department,
+          post_des: user.jobTitle
+        }));
         
-        setAvailableUsers(filteredUsers);
+        setAvailableUsers(formattedUsers);
+      } else {
+        setAvailableUsers([]);
+      }
+    } catch (error) {
+      console.error('Error loading initial approvers:', error);
+      setAvailableUsers([]);
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  const searchUsers = async (searchTerm: string) => {
+    if (!searchTerm || searchTerm.length < 1) {
+      loadInitialApprovers();
+      return;
+    }
+
+    setLoadingUsers(true);
+    try {
+      // Search only among users with approver access
+      const response = await fetch('/api/users/approvers');
+      if (response.ok) {
+        const approvers = await response.json();
+        
+        // Filter approvers by search term
+        const searchResults = (approvers || []).filter((user: any) => {
+          const searchLower = searchTerm.toLowerCase();
+          return user.name.toLowerCase().includes(searchLower) ||
+                 user.email.toLowerCase().includes(searchLower) ||
+                 user.department?.toLowerCase().includes(searchLower) ||
+                 user.jobTitle?.toLowerCase().includes(searchLower);
+        });
+        
+        // Get already selected user IDs (only exclude from dropdown if already selected in modal)
+        const selectedUserIds = selectedUsers.map(user => user.id);
+        
+        // Only filter out users already selected in the modal (during this session)
+        const filteredUsers = searchResults.filter((user: any) => {
+          // Exclude users already selected in the modal
+          if (selectedUserIds.includes(user.id)) {
+            return false;
+          }
+          
+          return true;
+        });
+
+        // Convert to the expected format
+        const formattedUsers = filteredUsers.map((user: any) => ({
+          id: user.id,
+          emp_fname: user.name.split(' ')[0] || '',
+          emp_lname: user.name.split(' ').slice(1).join(' ') || '',
+          emp_email: user.email,
+          department: user.department,
+          post_des: user.jobTitle
+        }));
+        
+        setAvailableUsers(formattedUsers);
       } else {
         setAvailableUsers([]);
       }
@@ -2050,32 +2187,11 @@ export default function RequestViewPage() {
   };
 
   const addUserToSelection = (user: any) => {
-    // Check if user is already selected
+    // Check if user is already selected in the modal
     if (selectedUsers.find(u => u.id === user.id)) {
       toast({
         title: "User already selected",
         description: `${user.emp_fname} ${user.emp_lname} is already in the selected approvers list`,
-        variant: "destructive"
-      });
-      return;
-    }
-    
-    // Check if user is current user
-    if (session?.user?.email && user.emp_email === session.user.email) {
-      toast({
-        title: "Cannot add yourself",
-        description: "You cannot add yourself as an approver",
-        variant: "destructive"
-      });
-      return;
-    }
-    
-    // Check if user is already an approver in ANY level of this request
-    const allApproverIds = approvals.map((app: any) => app.approverId).filter(Boolean);
-    if (allApproverIds.includes(user.id)) {
-      toast({
-        title: "User already an approver",
-        description: `${user.emp_fname} ${user.emp_lname} is already an approver in this request`,
         variant: "destructive"
       });
       return;
@@ -2088,6 +2204,121 @@ export default function RequestViewPage() {
 
   const removeUserFromSelection = (userId: number) => {
     setSelectedUsers(prev => prev.filter(u => u.id !== userId));
+  };
+
+  // Email validation helper
+  const validateEmail = (email: string): boolean => {
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    return emailRegex.test(email);
+  };
+
+  // Add email to additional notifications
+  const addAdditionalEmail = () => {
+    const email = newEmailInput.trim();
+    
+    if (!email) {
+      setNewEmailError('Please enter an email address');
+      return;
+    }
+    
+    if (!validateEmail(email)) {
+      setNewEmailError('Please enter a valid email address');
+      return;
+    }
+    
+    if (additionalEmails.includes(email)) {
+      setNewEmailError('This email is already added');
+      return;
+    }
+    
+    setAdditionalEmails(prev => [...prev, email]);
+    setNewEmailInput('');
+    setNewEmailError('');
+  };
+
+  // Remove email from additional notifications
+  const removeAdditionalEmail = (email: string) => {
+    setAdditionalEmails(prev => prev.filter(e => e !== email));
+  };
+
+  // Add email to emailsToNotify for Details tab
+  const addEmailToNotify = (userEmail?: string) => {
+    const email = (userEmail || emailToAdd).trim();
+    
+    if (!email) {
+      setEmailAddError('Please enter an email address');
+      return;
+    }
+    
+    if (!validateEmail(email)) {
+      setEmailAddError('Please enter a valid email address');
+      return;
+    }
+    
+    if (emailsToNotify.includes(email)) {
+      setEmailAddError('This email is already added');
+      return;
+    }
+    
+    setEmailsToNotify(prev => [...prev, email]);
+    setEmailToAdd('');
+    setEmailAddError('');
+    setShowEmailSuggestions(false);
+  };
+
+  // Add user email from suggestion
+  const addUserEmailToNotify = (user: any) => {
+    if (!user || !user.emp_email) return;
+    addEmailToNotify(user.emp_email);
+  };
+
+  // Remove email from emailsToNotify for Details tab
+  const removeEmailToNotify = (email: string) => {
+    setEmailsToNotify(prev => prev.filter(e => e !== email));
+  };
+
+  // Save emails to notify
+  const saveEmailsToNotify = async () => {
+    try {
+      setSavingEmails(true);
+      
+      const response = await fetch(`/api/requests/${requestId}/emails-to-notify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          emails: emailsToNotify
+        }),
+      });
+
+      if (response.ok) {
+        toast({
+          title: "Emails Updated",
+          description: `Email notification list has been updated successfully.`,
+        });
+        
+        // Close modal and refresh data
+        setShowAddEmailModal(false);
+        setEmailToAdd('');
+        setEmailAddError('');
+        
+        // Refresh request data to reflect changes
+        await fetchRequestData();
+      } else {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to update email notifications');
+      }
+    } catch (error) {
+      console.error('Error updating email notifications:', error);
+      toast({
+        title: "Error",
+        description: error instanceof Error ? error.message : "Failed to update email notifications",
+        variant: "destructive"
+      });
+    } finally {
+      setSavingEmails(false);
+    }
   };
 
   const handleAddApprovals = async () => {
@@ -2104,15 +2335,14 @@ export default function RequestViewPage() {
       setAddingApprovers(true);
       
       // Find the current level that's in progress
-      const currentLevel = getCurrentInProgressLevel();
+      let currentLevel = getCurrentInProgressLevel();
 
+      // If no level is in progress, use the last/highest level
       if (!currentLevel) {
-        toast({
-          title: "Cannot add approvals",
-          description: "No level is currently in progress to add approvals to",
-          variant: "destructive"
-        });
-        return;
+        const allLevels = approvals.map(a => a.level);
+        const maxLevel = Math.max(...allLevels);
+        currentLevel = maxLevel.toString();
+        console.log(`No in-progress level found. Using last level: ${currentLevel}`);
       }
 
       const response = await fetch(`/api/requests/${requestId}/approvals`, {
@@ -2123,7 +2353,7 @@ export default function RequestViewPage() {
         body: JSON.stringify({
           users: selectedUsers.map(user => ({
             userId: user.id,
-            level: parseInt(currentLevel),
+            level: parseInt(currentLevel || '1'),
             name: `${user.emp_fname} ${user.emp_lname}`,
             email: user.emp_email
           }))
@@ -2131,9 +2361,16 @@ export default function RequestViewPage() {
       });
 
       if (response.ok) {
+        // Status change and SLA removal are now handled by the approvals API
+        // No need for separate API calls here
+        
+        const statusChangeMsg = requestData?.status === 'open'
+          ? ' Status changed to For Approval. SLA has been removed.' 
+          : '';
+
         toast({
           title: "Approver(s) added successfully",
-          description: `Added ${selectedUsers.map(u => `${u.emp_fname} ${u.emp_lname}`).join(', ')} to Level ${currentLevel}. Email notifications have been sent.`,
+          description: `Added ${selectedUsers.map(u => `${u.emp_fname} ${u.emp_lname}`).join(', ')} to Level ${currentLevel}. Email notifications have been sent.${statusChangeMsg}`,
         });
         
         // Refresh the request data to show new approvals
@@ -2157,6 +2394,90 @@ export default function RequestViewPage() {
       });
     } finally {
       setAddingApprovers(false);
+    }
+  };
+
+  // Send approval notification function
+  const sendApprovalNotification = async (level: number) => {
+    setApprovalLevelToSend(level);
+    setShowSendApprovalModal(true);
+  };
+
+  const confirmSendApproval = async () => {
+    if (approvalLevelToSend === null) return;
+
+    setSendingApproval(true);
+    try {
+      const response = await fetch(`/api/requests/${requestId}/send-approval`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ level: approvalLevelToSend })
+      });
+
+      if (!response.ok) {
+        const error = await response.json();
+        throw new Error(error.error || 'Failed to send approval notification');
+      }
+
+      const result = await response.json();
+
+      toast({
+        title: "Success",
+        description: result.message || `Approval notification sent to level ${approvalLevelToSend} approvers`,
+      });
+
+      // Close modal and refresh data
+      setShowSendApprovalModal(false);
+      setApprovalLevelToSend(null);
+      
+      // Refresh approvals to update sentOn timestamps
+      await fetchRequestData();
+
+    } catch (error) {
+      console.error('Error sending approval notification:', error);
+      toast({
+        title: "Error",
+        description: error instanceof Error ? error.message : "Failed to send approval notification",
+        variant: "destructive"
+      });
+    } finally {
+      setSendingApproval(false);
+    }
+  };
+
+  // Remove approver function
+  const removeApprover = async (approvalId: string, approverName: string) => {
+    if (!confirm(`Are you sure you want to remove ${approverName} from the approval workflow?`)) {
+      return;
+    }
+
+    try {
+      const response = await fetch(`/api/requests/${requestId}/approvals/${approvalId}`, {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
+
+      if (response.ok) {
+        toast({
+          title: "Approver removed",
+          description: `${approverName} has been removed from the approval workflow.`,
+        });
+        
+        // Refresh the request data to reflect the removal
+        fetchRequestData();
+      } else {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to remove approver');
+      }
+    } catch (error) {
+      console.error('Error removing approver:', error);
+      toast({
+        title: "Error",
+        description: error instanceof Error ? error.message : "Failed to remove approver",
+        variant: "destructive"
+      });
     }
   };
 
@@ -2312,8 +2633,13 @@ export default function RequestViewPage() {
                   variant="ghost" 
                   size="sm" 
                   onClick={() => {
-                    // Check if there's history to go back to
-                    if (window.history.length > 1) {
+                    // Check if there's a 'from' parameter to preserve filter state
+                    const from = searchParams?.get('from');
+                    if (from) {
+                      // Use the 'from' parameter to navigate back with filters preserved
+                      router.push(decodeURIComponent(from));
+                    } else if (window.history.length > 1) {
+                      // Fallback to browser history
                       router.back();
                     } else {
                       // Fallback: try to determine the appropriate page based as user role
@@ -2689,18 +3015,45 @@ export default function RequestViewPage() {
                           </div>  
                        
                           <div className="flex justify-between">
-                            <span className="text-sm font-medium text-gray-700">E-mail Id(s) To Notify</span>
-                            <span className="text-sm text-gray-600">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-medium text-gray-700">E-mail Id(s) To Notify</span>
+                              {session?.user?.isTechnician && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setShowAddEmailModal(true)}
+                                  className="h-5 w-5 p-0 hover:bg-blue-50"
+                                  title="Manage email notifications"
+                                >
+                                  <Plus className="h-3 w-3 text-blue-600" />
+                                </Button>
+                              )}
+                            </div>
+                            <div className="flex-1 ml-4 flex justify-end">
                               {(() => {
                                 const emailsToNotify = requestData.formData?.['10'];
-                                if (Array.isArray(emailsToNotify) && emailsToNotify.length > 0) {
-                                  return emailsToNotify.join(', ');
-                                } else if (typeof emailsToNotify === 'string' && emailsToNotify.trim()) {
-                                  return emailsToNotify;
+                                const emailList = Array.isArray(emailsToNotify) 
+                                  ? emailsToNotify 
+                                  : typeof emailsToNotify === 'string' && emailsToNotify.trim()
+                                  ? emailsToNotify.split(',').map(e => e.trim())
+                                  : [];
+                                
+                                if (emailList.length === 0) {
+                                  return <span className="text-sm text-gray-600">None</span>;
                                 }
-                                return 'None';
+                                
+                                return (
+                                  <div className="space-y-1 text-right">
+                                    {emailList.map((email, index) => (
+                                      <div key={index} className="flex items-center gap-2 justify-end">
+                                        <Mail className="h-3 w-3 text-gray-400" />
+                                        <span className="text-sm text-gray-600">{email}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                );
                               })()}
-                            </span>
+                            </div>
                           </div>
                           <div className="flex justify-between">
                             <span className="text-sm font-medium text-gray-700">Technician</span>
@@ -3428,13 +3781,43 @@ export default function RequestViewPage() {
                             const levelApprovals = approvalsByLevel[parseInt(level)];
                             const levelName = levelApprovals[0]?.name || `Level ${level}`;
                             
+                            // Determine if this is the last level
+                            const currentLevelNumber = parseInt(level);
+                            const isLastLevel = currentLevelNumber === Math.max(...levels.map(l => parseInt(l)));
+                            
+                            // Find the current "In Progress" level (where approvals are pending and previous levels are approved)
+                            const inProgressLevel = levels.find(l => {
+                              const lNum = parseInt(l);
+                              const lApprovals = approvalsByLevel[lNum];
+                              const lHasPending = lApprovals.some((app: any) => 
+                                app.status === 'not_sent' || app.status === 'pending_approval' || app.status === 'for_clarification'
+                              );
+                              const lPrevLevels = levels.filter(pl => parseInt(pl) < lNum);
+                              const lAllPrevApproved = lPrevLevels.every(prevLevel => {
+                                const prevLevelApprovals = approvalsByLevel[parseInt(prevLevel)];
+                                return prevLevelApprovals.every((app: any) => app.status === 'approved');
+                              });
+                              return lHasPending && lAllPrevApproved;
+                            });
+                            
+                            const inProgressLevelNumber = inProgressLevel ? parseInt(inProgressLevel) : null;
+                            const nextLevelNumber = inProgressLevelNumber !== null ? inProgressLevelNumber + 1 : null;
+                            
+                            // Show buttons on:
+                            // 1. The current "In Progress" level
+                            // 2. The next level after In Progress
+                            // 3. The last level (always as fallback)
+                            const shouldShowButtons = 
+                              currentLevelNumber === inProgressLevelNumber || 
+                              currentLevelNumber === nextLevelNumber ||
+                              isLastLevel;
+                            
                             // Determine level status based on all approvals in this level
                             const hasApproved = levelApprovals.some((app: any) => app.status === 'approved');
                             const hasPending = levelApprovals.some((app: any) => app.status === 'not_sent' || app.status === 'pending_approval' || app.status === 'for_clarification');
                             const hasRejected = levelApprovals.some((app: any) => app.status === 'rejected');
                             
                             // Check if all previous levels are approved
-                            const currentLevelNumber = parseInt(level);
                             const previousLevels = levels.filter(l => parseInt(l) < currentLevelNumber);
                             const allPreviousLevelsApproved = previousLevels.every(prevLevel => {
                               const prevLevelApprovals = approvalsByLevel[parseInt(prevLevel)];
@@ -3492,9 +3875,15 @@ export default function RequestViewPage() {
                                       </div>
                                     </div>
                                     <div className="flex items-center gap-2">
-                                      {levelStatus === 'In Progress' && session?.user?.isTechnician && (
+                                      {/* Show buttons on: In Progress level, Next level, and Last level (always) */}
+                                      {shouldShowButtons && session?.user?.isTechnician && (
                                         <>
-                                          <Button size="sm" variant="outline" className="text-xs">
+                                          <Button 
+                                            size="sm" 
+                                            variant="outline" 
+                                            className="text-xs"
+                                            onClick={() => sendApprovalNotification(currentLevelNumber)}
+                                          >
                                             Send for Approval
                                           </Button>
                                           <Button 
@@ -3535,12 +3924,32 @@ export default function RequestViewPage() {
                                                   <User className="h-4 w-4 sm:h-5 sm:w-5 text-blue-600" />
                                                 </div>
                                                 <div className="min-w-0 flex-1">
-                                                  <h4 className="text-sm sm:text-base font-medium text-gray-900 break-words">
-                                                    {approval.approver?.emp_fname && approval.approver?.emp_lname 
-                                                      ? `${approval.approver.emp_fname} ${approval.approver.emp_lname}` 
-                                                      : approval.approver || approval.approverName || 'Unknown Approver'
-                                                    }
-                                                  </h4>
+                                                  <div className="flex items-center gap-2">
+                                                    <h4 className="text-sm sm:text-base font-medium text-gray-900 break-words">
+                                                      {approval.approver?.emp_fname && approval.approver?.emp_lname 
+                                                        ? `${approval.approver.emp_fname} ${approval.approver.emp_lname}` 
+                                                        : approval.approver || approval.approverName || 'Unknown Approver'
+                                                      }
+                                                    </h4>
+                                                    {/* Remove Approver Button - Next to approver name */}
+                                                    {session?.user?.isTechnician && 
+                                                     (approval.status === 'pending_approval' || approval.status === 'not_sent' || approval.status === 'for_clarification') && (
+                                                      <Button
+                                                        variant="ghost"
+                                                        size="sm"
+                                                        onClick={() => {
+                                                          const approverName = approval.approver?.emp_fname && approval.approver?.emp_lname 
+                                                            ? `${approval.approver.emp_fname} ${approval.approver.emp_lname}` 
+                                                            : approval.approverName || 'this approver';
+                                                          removeApprover(approval.id, approverName);
+                                                        }}
+                                                        className="h-6 w-6 p-0 hover:bg-red-50 shrink-0 ml-2"
+                                                        title="Remove Approver"
+                                                      >
+                                                        <Trash2 className="h-3 w-3 text-red-600" />
+                                                      </Button>
+                                                    )}
+                                                  </div>
                                                   <p className="text-xs sm:text-sm text-gray-600 break-all">
                                                     {approval.approver?.emp_email || approval.approverEmail || 'No email'}
                                                   </p>
@@ -4553,14 +4962,19 @@ export default function RequestViewPage() {
               {/* User Search */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Search Users
+                  Search Approvers
                 </label>
                 <div className="relative">
                   <input
                     type="text"
-                    placeholder="Search by name, email, or department..."
+                    placeholder="Search approvers by name, email, or department..."
                     value={userSearchTerm}
                     onChange={(e) => setUserSearchTerm(e.target.value)}
+                    onFocus={() => setShowApproverDropdown(true)}
+                    onBlur={() => {
+                      // Delay to allow click events on dropdown items
+                      setTimeout(() => setShowApproverDropdown(false), 200);
+                    }}
                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
                   />
                   {loadingUsers && (
@@ -4569,45 +4983,52 @@ export default function RequestViewPage() {
                     </div>
                   )}
                   
-                  {/* Search Results Dropdown */}
-                  {userSearchTerm.length >= 1 && !loadingUsers && availableUsers.length > 0 && (
+                  {/* Search Results Dropdown - Only show when input is focused */}
+                  {showApproverDropdown && ((!loadingUsers && availableUsers.length > 0) || loadingUsers) ? (
                     <div className="absolute z-10 mt-1 w-full bg-white shadow-lg rounded-md border border-gray-200 max-h-60 overflow-auto">
-                      {availableUsers.map((user) => (
-                        <div
-                          key={user.id}
-                          onClick={() => addUserToSelection(user)}
-                          className="px-4 py-3 hover:bg-gray-50 cursor-pointer border-b last:border-b-0"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
-                              <User className="h-4 w-4 text-blue-600" />
-                            </div>
-                            <div className="flex-1">
-                              <p className="text-sm font-medium text-gray-900">
-                                {user.emp_fname} {user.emp_lname}
-                              </p>
-                              <p className="text-xs text-gray-500">{user.emp_email}</p>
-                              {user.department && (
-                                <p className="text-xs text-gray-400">{user.department}</p>
-                              )}
-                              {user.post_des && (
-                                <p className="text-xs text-gray-400">{user.post_des}</p>
-                              )}
+                      {loadingUsers ? (
+                        <div className="px-4 py-3 text-sm text-gray-500 flex items-center gap-2">
+                          <RefreshCw className="h-4 w-4 animate-spin" />
+                          Loading approvers...
+                        </div>
+                      ) : (
+                        availableUsers.map((user) => (
+                          <div
+                            key={user.id}
+                            onClick={() => addUserToSelection(user)}
+                            className="px-4 py-3 hover:bg-gray-50 cursor-pointer border-b last:border-b-0"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div className="w-8 h-8 bg-blue-100 rounded-full flex items-center justify-center">
+                                <User className="h-4 w-4 text-blue-600" />
+                              </div>
+                              <div className="flex-1">
+                                <p className="text-sm font-medium text-gray-900">
+                                  {user.emp_fname} {user.emp_lname}
+                                </p>
+                                <p className="text-xs text-gray-500">{user.emp_email}</p>
+                                {user.department && (
+                                  <p className="text-xs text-gray-400">{user.department}</p>
+                                )}
+                                {user.post_des && (
+                                  <p className="text-xs text-gray-400">{user.post_des}</p>
+                                )}
+                              </div>
                             </div>
                           </div>
+                        ))
+                      )}
+                    </div>
+                  ) : (
+                    // No Results Message - only show when dropdown is visible and there's a search term and no results
+                    showApproverDropdown && userSearchTerm.length >= 1 && !loadingUsers && availableUsers.length === 0 && (
+                      <div className="absolute z-10 mt-1 w-full bg-white shadow-lg rounded-md border border-gray-200">
+                        <div className="px-4 py-3 text-sm text-gray-500 flex items-center gap-2">
+                          <AlertCircle className="h-4 w-4" />
+                          No available approvers found matching "{userSearchTerm}"
                         </div>
-                      ))}
-                    </div>
-                  )}
-                  
-                  {/* No Results Message */}
-                  {userSearchTerm.length >= 1 && !loadingUsers && availableUsers.length === 0 && (
-                    <div className="absolute z-10 mt-1 w-full bg-white shadow-lg rounded-md border border-gray-200">
-                      <div className="px-4 py-3 text-sm text-gray-500 flex items-center gap-2">
-                        <AlertCircle className="h-4 w-4" />
-                        No available users found matching "{userSearchTerm}"
                       </div>
-                    </div>
+                    )
                   )}
                   
                  
@@ -5748,6 +6169,216 @@ export default function RequestViewPage() {
                   <>
                     <Clock className="h-4 w-4 mr-2" />
                     {slaTimerAction === 'stop' ? 'Stop Timer' : 'Start Timer'}
+                  </>
+                )}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Send for Approval Confirmation Dialog */}
+        <Dialog open={showSendApprovalModal} onOpenChange={setShowSendApprovalModal}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>Send for Approval</DialogTitle>
+              <DialogDescription>
+                Are you sure you want to send approval notification to Level {approvalLevelToSend} approvers?
+              </DialogDescription>
+            </DialogHeader>
+            <div className="py-4">
+              <p className="text-sm text-gray-700">
+                This will send email notifications to all approvers in Level {approvalLevelToSend} with a link to review and approve this request.
+              </p>
+            </div>
+            <DialogFooter className="gap-2">
+              <Button 
+                variant="outline" 
+                onClick={() => {
+                  setShowSendApprovalModal(false);
+                  setApprovalLevelToSend(null);
+                }} 
+                disabled={sendingApproval}
+              >
+                Cancel
+              </Button>
+              <Button 
+                onClick={confirmSendApproval}
+                disabled={sendingApproval}
+              >
+                {sendingApproval ? (
+                  <div className="flex items-center justify-center">
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                    Sending...
+                  </div>
+                ) : (
+                  <>
+                    <Mail className="h-4 w-4 mr-2" />
+                    Send Notification
+                  </>
+                )}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+
+        {/* Add Email to Notify Modal */}
+        <Dialog open={showAddEmailModal} onOpenChange={setShowAddEmailModal}>
+          <DialogContent className="sm:max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Manage Email Notifications</DialogTitle>
+              <DialogDescription>
+                Add or remove email addresses to notify about this request's updates.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
+              {/* Email Input with + Button and Suggestions */}
+              <div className="flex gap-2">
+                <div className="flex-1 relative">
+                  <Input
+                    type="email"
+                    placeholder="Enter email address or search users..."
+                    value={emailToAdd}
+                    onChange={(e) => {
+                      setEmailToAdd(e.target.value);
+                      setEmailAddError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (emailSuggestions.length > 0) {
+                          addUserEmailToNotify(emailSuggestions[0]);
+                        } else {
+                          addEmailToNotify();
+                        }
+                      }
+                    }}
+                    onFocus={() => {
+                      if (emailToAdd.trim() && emailSuggestions.length > 0) {
+                        setShowEmailSuggestions(true);
+                      }
+                    }}
+                    onBlur={() => {
+                      // Delay to allow click on suggestions
+                      setTimeout(() => setShowEmailSuggestions(false), 200);
+                    }}
+                    className={emailAddError ? 'border-red-500' : ''}
+                  />
+                  
+                  {/* User Suggestions Dropdown */}
+                  {showEmailSuggestions && emailSuggestions.length > 0 && (
+                    <div className="absolute z-50 mt-1 w-full bg-white shadow-lg rounded-md border border-gray-200 max-h-60 overflow-auto">
+                      <div className="px-3 py-2 text-xs text-gray-500 bg-gray-50 border-b">
+                        Search Results ({emailSuggestions.length})
+                      </div>
+                      {emailSuggestions.map((user) => (
+                        <div
+                          key={user.id}
+                          className="px-4 py-3 hover:bg-gray-50 cursor-pointer flex items-center gap-3 border-b border-gray-100 last:border-b-0"
+                          onMouseDown={() => addUserEmailToNotify(user)}
+                        >
+                          <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center shrink-0">
+                            <User className="h-4 w-4 text-blue-600" />
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-sm font-medium text-gray-900 truncate">
+                              {user.emp_fname} {user.emp_lname}
+                            </p>
+                            <p className="text-xs text-gray-500 truncate">{user.emp_email}</p>
+                            {user.department && (
+                              <p className="text-xs text-gray-400 truncate">{user.department}</p>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  
+                  {emailAddError && (
+                    <p className="text-xs text-red-500 mt-1">{emailAddError}</p>
+                  )}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => addEmailToNotify()}
+                  className="shrink-0"
+                >
+                  <Plus className="h-4 w-4" />
+                </Button>
+              </div>
+
+              {/* Email List */}
+              {emailsToNotify.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-sm font-medium text-gray-700">Email Addresses ({emailsToNotify.length})</p>
+                  <div className="space-y-2 max-h-64 overflow-y-auto border rounded-lg p-3 bg-gray-50">
+                    {emailsToNotify.map((email, index) => (
+                      <div 
+                        key={index} 
+                        className="flex items-center justify-between gap-2 bg-white border rounded-lg p-2"
+                      >
+                        <div className="flex items-center gap-2 flex-1 min-w-0">
+                          <Mail className="h-4 w-4 text-gray-400 shrink-0" />
+                          <span className="text-sm text-gray-700 truncate">{email}</span>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => removeEmailToNotify(email)}
+                          className="h-6 w-6 p-0 hover:bg-red-50 shrink-0"
+                        >
+                          <X className="h-4 w-4 text-red-600" />
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-center py-8 text-gray-500 bg-gray-50 rounded-lg border border-dashed">
+                  <Mail className="h-8 w-8 mx-auto text-gray-300 mb-2" />
+                  <p className="text-sm">No email addresses added yet</p>
+                  <p className="text-xs text-gray-400 mt-1">Add email addresses to notify about this request</p>
+                </div>
+              )}
+            </div>
+            <DialogFooter className="gap-2">
+              <Button 
+                variant="outline" 
+                onClick={() => {
+                  setShowAddEmailModal(false);
+                  setEmailToAdd('');
+                  setEmailAddError('');
+                  // Reset to original emails from request data
+                  if (requestData?.formData?.['10']) {
+                    const emailsToNotify = requestData.formData['10'];
+                    const emailList = Array.isArray(emailsToNotify) 
+                      ? emailsToNotify 
+                      : typeof emailsToNotify === 'string' && emailsToNotify.trim()
+                      ? emailsToNotify.split(',').map(e => e.trim())
+                      : [];
+                    setEmailsToNotify(emailList);
+                  } else {
+                    setEmailsToNotify([]);
+                  }
+                }} 
+                disabled={savingEmails}
+              >
+                Cancel
+              </Button>
+              <Button 
+                onClick={saveEmailsToNotify}
+                disabled={savingEmails}
+              >
+                {savingEmails ? (
+                  <div className="flex items-center justify-center">
+                    <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-white mr-2"></div>
+                    Saving...
+                  </div>
+                ) : (
+                  <>
+                    <Mail className="h-4 w-4 mr-2" />
+                    Save Email List
                   </>
                 )}
               </Button>

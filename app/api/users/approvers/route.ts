@@ -11,8 +11,8 @@ export async function GET() {
       select: {
         id: true,
         emp_fname: true,
-        emp_mid: true,
         emp_lname: true,
+        emp_suffix: true,
         emp_code: true,
         emp_email: true,
         post_des: true,
@@ -27,7 +27,7 @@ export async function GET() {
     // Format the users for better display
     const formattedUsers = users.map(user => ({
       id: user.id,
-      name: `${user.emp_fname} ${user.emp_mid ? user.emp_mid + ' ' : ''}${user.emp_lname}`.trim(),
+      name: `${user.emp_fname} ${user.emp_lname}${user.emp_suffix ? ' ' + user.emp_suffix : ''}`.trim(),
       employeeId: user.emp_code,
       email: user.emp_email,
       jobTitle: user.post_des,

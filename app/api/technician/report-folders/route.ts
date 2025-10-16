@@ -1,30 +1,32 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 
-// GET - Fetch all folders for the current user with hierarchy
+// GET - Fetch all folders for technicians (all folders are visible to all technicians)
 export async function GET(request: NextRequest) {
   try {
-    const searchParams = request.nextUrl.searchParams
-    const userId = searchParams.get('userId')
-    
-    if (!userId) {
-      return NextResponse.json({ error: 'User ID is required' }, { status: 400 })
-    }
-
-    // Fetch all folders accessible to the user (own folders + shared folders)
+    // Fetch ALL folders - all technicians can see all folders
     const folders = await prisma.report_folders.findMany({
-      where: {
-        OR: [
-          { created_by: parseInt(userId) },
-          { is_shared: true }
-        ]
-      },
       include: {
         users: {
           select: {
             id: true,
             emp_fname: true,
             emp_lname: true
+          }
+        },
+        report_templates: {
+          include: {
+            creator: {
+              select: {
+                id: true,
+                emp_fname: true,
+                emp_lname: true,
+                emp_email: true
+              }
+            }
+          },
+          orderBy: {
+            name: 'asc'
           }
         },
         other_report_folders: {

@@ -58,6 +58,7 @@ interface ReportTemplate {
     summaryType: string;
     chartType: string;
   };
+  folderId?: number | null;
   createdAt: string;
   isOwner?: boolean;
   status: string;
@@ -199,13 +200,6 @@ const FolderTemplatesContent: React.FC<{
 
   const handleDeleteTemplate = (template: any, fullTemplate: ReportTemplate | undefined) => {
     if (confirm('Are you sure you want to delete this template?')) {
-      // Remove from localStorage mapping
-      if (fullTemplate) {
-        const templateFolderMap = JSON.parse(localStorage.getItem('templateFolderMap') || '{}');
-        delete templateFolderMap[fullTemplate.id];
-        localStorage.setItem('templateFolderMap', JSON.stringify(templateFolderMap));
-      }
-      
       setReportTemplates(prev => prev.filter(t => t.id !== fullTemplate?.id));
       setFolders(prevFolders => prevFolders.map(folder => {
         if (folder.id === selectedFolder) {
@@ -531,25 +525,37 @@ export default function TechnicianReportsPage() {
           let folders: FolderData[] = [];
           let templates: ReportTemplate[] = [];
           
-          // Load shared folders for all technicians (API requires userId but returns shared folders)
+          // Load ALL folders (all technicians can see all folders)
           try {
-            const userId = session?.user?.id || 1;
-            const foldersResponse = await fetch(`/api/technician/report-folders?userId=${userId}&includeTemplates=true`);
+            console.log('Loading all folders...');
+            const foldersResponse = await fetch(`/api/technician/report-folders`);
             if (foldersResponse.ok) {
               const foldersResult = await foldersResponse.json();
               console.log('Folders API response:', foldersResult);
+              console.log('Session user ID:', session?.user?.id);
+              
               // Transform API response to match our interface
-              folders = (foldersResult.folders || []).map((folder: any) => ({
-                id: folder.id.toString(),
-                name: folder.name,
-                reports: (folder.report_templates || []).map((template: any) => ({
-                  id: template.id.toString(),
-                  name: template.name,
-                  createdAt: template.createdAt || template.created_at,
-                  status: 'Active',
-                  isOwner: template.created_by === userId || template.createdBy === userId
-                }))
-              }));
+              folders = (foldersResult.folders || []).map((folder: any) => {
+                console.log(`Folder ${folder.name} has ${folder.report_templates?.length || 0} templates:`, folder.report_templates);
+                return {
+                  id: folder.id.toString(),
+                  name: folder.name,
+                  reports: (folder.report_templates || []).map((template: any) => {
+                    const isOwner = session?.user?.id ? template.createdBy === parseInt(session.user.id) : false;
+                    console.log(`Template ${template.name} - createdBy: ${template.createdBy}, currentUser: ${session?.user?.id}, isOwner: ${isOwner}`);
+                    return {
+                      id: template.id.toString(),
+                      name: template.name,
+                      createdAt: template.createdAt,
+                      status: 'Active',
+                      isOwner
+                    };
+                  })
+                };
+              });
+              console.log('Loaded folders with templates:', folders);
+            } else {
+              console.error('Failed to load folders:', foldersResponse.status, foldersResponse.statusText);
             }
           } catch (error) {
             console.error('Error loading folders:', error);
@@ -568,27 +574,15 @@ export default function TechnicianReportsPage() {
                 description: template.description,
                 selectedFields: template.selectedFields,
                 filters: template.filters,
+                folderId: template.folderId, // Get folder ID from database
                 createdAt: template.createdAt,
                 isOwner: template.isOwner,
                 status: 'Active'
               }));
               console.log('Transformed templates:', templates);
               
-              // Temporary solution: Get template-folder associations from localStorage
-              const templateFolderMap = JSON.parse(localStorage.getItem('templateFolderMap') || '{}');
-              console.log('Template-folder map:', templateFolderMap);
-              
-              // Associate templates with folders based on the mapping
-              folders = folders.map(folder => ({
-                ...folder,
-                reports: templates.filter(template => templateFolderMap[template.id] === folder.id).map(template => ({
-                  id: template.id.toString(),
-                  name: template.name,
-                  createdAt: template.createdAt,
-                  status: 'Active',
-                  isOwner: template.isOwner || false
-                }))
-              }));
+              // Note: Folders already have their templates from the folders API
+              // We keep the templates array separate for template management operations
               
             } else {
               console.error('Templates API error:', templatesResponse.status, templatesResponse.statusText);
@@ -617,7 +611,7 @@ export default function TechnicianReportsPage() {
 
     loadData();
     loadFilterData();
-  }, []);
+  }, []); // Load once on mount
   
   // Load filter data
   const loadFilterData = async () => {
@@ -648,8 +642,8 @@ export default function TechnicianReportsPage() {
   // Refresh folders after creation
   const refreshFolders = async () => {
     try {
-      const userId = session?.user?.id || 1;
-      const foldersResponse = await fetch(`/api/technician/report-folders?userId=${userId}`);
+      console.log('Refreshing all folders...');
+      const foldersResponse = await fetch(`/api/technician/report-folders`);
       if (foldersResponse.ok) {
         const foldersResult = await foldersResponse.json();
         const updatedFolders = (foldersResult.folders || []).map((folder: any) => ({
@@ -658,6 +652,7 @@ export default function TechnicianReportsPage() {
           reports: [] // Will be populated from templates
         }));
         setFolders(updatedFolders);
+        console.log('Folders refreshed:', updatedFolders);
       }
     } catch (error) {
       console.error('Error refreshing folders:', error);
@@ -711,32 +706,59 @@ export default function TechnicianReportsPage() {
       const params = new URLSearchParams();
       params.append('fields', selectedFields.join(','));
       
-      // Add filter parameters
+      // Add all basic filters with proper parameter mapping
+      if (basicFilters.requestId) params.append('searchRequestId', basicFilters.requestId);
+      if (basicFilters.subject) params.append('searchSubject', basicFilters.subject);
+      if (basicFilters.requestType) params.append('requestType', basicFilters.requestType);
+      if (basicFilters.status) params.append('status', basicFilters.status);
+      if (basicFilters.approvalStatus) params.append('approvalStatus', basicFilters.approvalStatus);
+      if (basicFilters.mode) params.append('mode', basicFilters.mode);
+      if (basicFilters.requester) params.append('requesterId', basicFilters.requester);
+      if (basicFilters.department) params.append('departmentId', basicFilters.department);
+      if (basicFilters.priority) params.append('priority', basicFilters.priority);
+      if (basicFilters.technician) params.append('technicianId', basicFilters.technician);
+      if (basicFilters.serviceCategory) params.append('serviceCategoryId', basicFilters.serviceCategory);
+      if (basicFilters.template) params.append('templateId', basicFilters.template);
+      if (basicFilters.createdFrom) params.append('createdTimeFrom', basicFilters.createdFrom);
+      if (basicFilters.createdTo) params.append('createdTimeTo', basicFilters.createdTo);
+      if (basicFilters.dueByFrom) params.append('dueByTimeFrom', basicFilters.dueByFrom);
+      if (basicFilters.dueByTo) params.append('dueByTimeTo', basicFilters.dueByTo);
+      if (basicFilters.resolvedFrom) params.append('resolvedTimeFrom', basicFilters.resolvedFrom);
+      if (basicFilters.resolvedTo) params.append('resolvedTimeTo', basicFilters.resolvedTo);
+      
+      // Add advanced filter parameters (for backward compatibility)
       advancedFilters.forEach(filter => {
         if (filter.column && filter.criteria && filter.value) {
           if (filter.column.includes('Date') || filter.column.includes('Time') || filter.column === 'createdTime') {
-            if (filter.criteria === 'greater_than') {
-              params.append('startDate', filter.value);
-            } else if (filter.criteria === 'less_than') {
-              params.append('endDate', filter.value);
+            if (filter.criteria === 'greater_than' || filter.criteria === 'after') {
+              params.append('createdTimeFrom', filter.value);
+            } else if (filter.criteria === 'less_than' || filter.criteria === 'before') {
+              params.append('createdTimeTo', filter.value);
             }
           } else if (filter.column === 'requestStatus' || filter.column === 'status') {
             params.append('status', filter.value);
           } else if (filter.column === 'approvalStatus') {
             params.append('approvalStatus', filter.value);
           } else if (filter.column === 'priority') {
-            // Add priority as a search parameter since API doesn't have direct priority filter
-            params.append('search', filter.value);
+            params.append('priority', filter.value);
+          } else if (filter.column === 'requestType') {
+            params.append('requestType', filter.value);
+          } else if (filter.column === 'mode') {
+            params.append('mode', filter.value);
+          } else if (filter.column === 'technician') {
+            params.append('technicianId', filter.value);
           } else if (filter.criteria === 'contains' || filter.column === 'search') {
             params.append('search', filter.value);
           }
         }
       });
 
+      console.log('Executing report with params:', params.toString());
       const response = await fetch(`/api/technician/reports?${params.toString()}`);
       
       if (response.ok) {
         const data = await response.json();
+        console.log('Report data received:', data);
         setReportData(data.records || []);
         setCurrentReportConfig({
           columns: selectedFields,
@@ -845,6 +867,7 @@ export default function TechnicianReportsPage() {
           description: savedTemplate.description,
           selectedFields: savedTemplate.selectedFields,
           filters: savedTemplate.filters,
+          folderId: savedTemplate.folderId,
           createdAt: savedTemplate.createdAt,
           isOwner: savedTemplate.isOwner,
           status: 'Active'
@@ -873,12 +896,7 @@ export default function TechnicianReportsPage() {
           // Add new template to templates list
           setReportTemplates(prev => [...prev, templateData]);
           
-          // Store template-folder association in localStorage (temporary solution)
-          const templateFolderMap = JSON.parse(localStorage.getItem('templateFolderMap') || '{}');
-          templateFolderMap[savedTemplate.id] = selectedFolderForTemplate;
-          localStorage.setItem('templateFolderMap', JSON.stringify(templateFolderMap));
-          
-          // Add to folder
+          // Add to folder (folderId is now saved in database)
           setFolders(prevFolders => prevFolders.map(folder => {
             if (folder.id === selectedFolderForTemplate) {
               return {
@@ -1892,6 +1910,7 @@ export default function TechnicianReportsPage() {
                     </SelectTrigger>
                     <SelectContent className="z-[100000]">
                       <SelectItem value="__all__">All Technicians</SelectItem>
+                      <SelectItem value="unassigned">🔴 Unassigned</SelectItem>
                       {(filterData?.technicians && filterData.technicians.length > 0) ? (
                         filterData.technicians.map(tech => (
                           <SelectItem key={tech.id} value={tech.name}>

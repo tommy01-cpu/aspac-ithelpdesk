@@ -57,6 +57,7 @@ export async function GET(
         selectedFields: template.selectedFields,
         filters: template.filters,
         isShared: template.isShared,
+        folderId: template.folder_id,
         createdAt: template.createdAt,
         updatedAt: template.updatedAt,
         isOwner: template.createdBy === parseInt(session.user.id.toString()),
@@ -93,7 +94,7 @@ export async function PUT(
 
     const templateId = parseInt(params.id);
     const body = await request.json();
-    const { name, description, selectedFields, filters, isShared } = body;
+    const { name, description, selectedFields, filters, isShared, folderId } = body;
 
     // Check if template exists and user owns it
     const existingTemplate = await prisma.reportTemplate.findFirst({
@@ -141,7 +142,8 @@ export async function PUT(
         description,
         selectedFields,
         filters: filters || {},
-        isShared: Boolean(isShared)
+        isShared: Boolean(isShared),
+        folder_id: folderId ? parseInt(folderId) : null
       },
       include: {
         creator: {
@@ -164,6 +166,7 @@ export async function PUT(
         selectedFields: updatedTemplate.selectedFields,
         filters: updatedTemplate.filters,
         isShared: updatedTemplate.isShared,
+        folderId: updatedTemplate.folder_id,
         createdAt: updatedTemplate.createdAt,
         updatedAt: updatedTemplate.updatedAt,
         isOwner: true,

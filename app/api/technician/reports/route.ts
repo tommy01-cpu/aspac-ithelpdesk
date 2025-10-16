@@ -24,6 +24,22 @@ export async function GET(request: NextRequest) {
     const status = searchParams.get('status')?.split(',');
     const approvalStatus = searchParams.get('approvalStatus')?.split(',');
     const searchTerm = searchParams.get('search');
+    const requestType = searchParams.get('requestType');
+    const mode = searchParams.get('mode');
+    const priority = searchParams.get('priority');
+    const departmentId = searchParams.get('departmentId');
+    const requesterId = searchParams.get('requesterId');
+    const serviceCategoryId = searchParams.get('serviceCategoryId');
+    const templateId = searchParams.get('templateId');
+    const technicianId = searchParams.get('technicianId');
+    const createdTimeFrom = searchParams.get('createdTimeFrom');
+    const createdTimeTo = searchParams.get('createdTimeTo');
+    const dueByTimeFrom = searchParams.get('dueByTimeFrom');
+    const dueByTimeTo = searchParams.get('dueByTimeTo');
+    const resolvedTimeFrom = searchParams.get('resolvedTimeFrom');
+    const resolvedTimeTo = searchParams.get('resolvedTimeTo');
+    const searchRequestId = searchParams.get('searchRequestId');
+    const searchSubject = searchParams.get('searchSubject');
 
     if (fields.length === 0) {
       return NextResponse.json({ error: "No fields selected" }, { status: 400 });
@@ -32,14 +48,14 @@ export async function GET(request: NextRequest) {
     // Build the where clause
     const whereClause: any = {};
 
-    // Date range filter
-    if (startDate || endDate) {
+    // Date range filter (support both old and new parameter names)
+    if (startDate || endDate || createdTimeFrom || createdTimeTo) {
       whereClause.createdAt = {};
-      if (startDate) {
-        whereClause.createdAt.gte = new Date(startDate);
+      if (startDate || createdTimeFrom) {
+        whereClause.createdAt.gte = new Date(startDate || createdTimeFrom!);
       }
-      if (endDate) {
-        whereClause.createdAt.lte = new Date(endDate + 'T23:59:59.999Z');
+      if (endDate || createdTimeTo) {
+        whereClause.createdAt.lte = new Date((endDate || createdTimeTo!) + 'T23:59:59.999Z');
       }
     }
 
@@ -50,13 +66,39 @@ export async function GET(request: NextRequest) {
       };
     }
 
-    // Search term filter
-    if (searchTerm) {
+    // Department filter
+    if (departmentId) {
+      whereClause.user = {
+        ...whereClause.user,
+        department: departmentId
+      };
+    }
+
+    // Requester filter
+    if (requesterId) {
+      whereClause.userId = parseInt(requesterId);
+    }
+
+    // Template filter
+    if (templateId) {
+      whereClause.templateId = templateId;
+    }
+
+    // Request ID search
+    if (searchRequestId) {
+      whereClause.id = {
+        equals: parseInt(searchRequestId)
+      };
+    }
+
+    // Search term filter (general search or subject search)
+    if (searchTerm || searchSubject) {
+      const searchValue = searchTerm || searchSubject;
       whereClause.OR = [
         {
           user: {
             emp_fname: {
-              contains: searchTerm,
+              contains: searchValue,
               mode: 'insensitive'
             }
           }
@@ -64,7 +106,7 @@ export async function GET(request: NextRequest) {
         {
           user: {
             emp_lname: {
-              contains: searchTerm,
+              contains: searchValue,
               mode: 'insensitive'
             }
           }
@@ -111,15 +153,6 @@ export async function GET(request: NextRequest) {
           orderBy: {
             createdAt: 'desc'
           }
-        },
-        history: {
-          where: {
-            action: 'resolved'
-          },
-          orderBy: {
-            timestamp: 'desc'
-          },
-          take: 1
         }
       },
       orderBy: {
@@ -140,14 +173,54 @@ export async function GET(request: NextRequest) {
           select: {
             name: true
           }
+        },
+        slaService: {
+          select: {
+            id: true,
+            name: true,
+            description: true
+          }
         }
       }
     });
 
     const templateMap = new Map(templates.map(t => [t.id.toString(), t]));
 
+    // Get all unique technician IDs from formData
+    const technicianIds = new Set<number>();
+    requests.forEach(request => {
+      try {
+        const formData = typeof request.formData === 'string' ? JSON.parse(request.formData) : request.formData;
+        const techId = (formData as any)?.assignedTechnicianId || (formData as any)?.technician_id;
+        if (techId) {
+          technicianIds.add(parseInt(techId.toString()));
+        }
+      } catch {
+        // Ignore parsing errors
+      }
+    });
+
+    // Fetch all technicians in one query
+    const technicians = await prisma.users.findMany({
+      where: {
+        id: {
+          in: Array.from(technicianIds)
+        }
+      },
+      select: {
+        id: true,
+        emp_fname: true,
+        emp_lname: true
+      }
+    });
+
+    const technicianMap = new Map(technicians.map(t => [
+      t.id, 
+      `${t.emp_fname} ${t.emp_lname}`.trim()
+    ]));
+
     // Format the data based on selected fields
-    const formattedData = requests.map(request => {
+    let formattedData = requests.map(request => {
       const record: any = {};
       const template = templateMap.get(request.templateId);
 
@@ -210,13 +283,18 @@ export async function GET(request: NextRequest) {
             // Calculate due time based on SLA if available
             try {
               const formData = typeof request.formData === 'string' ? JSON.parse(request.formData) : request.formData;
-              record.dueByTime = (formData as any)?.due_date || null;
+              record.dueByTime = (formData as any)?.dueBy || (formData as any)?.slaDueDate || null;
             } catch {
               record.dueByTime = null;
             }
             break;
           case 'resolvedTime':
-            record.resolvedTime = request.history[0]?.timestamp || null;
+            try {
+              const formData = typeof request.formData === 'string' ? JSON.parse(request.formData) : request.formData;
+              record.resolvedTime = (formData as any)?.resolution?.resolvedAt || null;
+            } catch {
+              record.resolvedTime = null;
+            }
             break;
           case 'priority':
             try {
@@ -245,20 +323,14 @@ export async function GET(request: NextRequest) {
           case 'technician':
             try {
               const formData = typeof request.formData === 'string' ? JSON.parse(request.formData) : request.formData;
-              // Match main reports API technician field extraction
-              const technicianName = (request as any).assignedTechnician ||
-                                    (formData as any)?.assignedTechnician ||  // From actual formData structure
-                                    (formData as any)?.assignedTechnicianName || 
-                                    (formData as any)?.['assigned technician'] ||  // Key with space
-                                    (formData as any)?.assigned_technician || 
-                                    (formData as any)?.assignedTo ||
-                                    (formData as any)?.technician ||
-                                    null;
+              const techId = (formData as any)?.assignedTechnicianId || (formData as any)?.technician_id;
               
-              // Return "Unassigned" if no technician or if value is empty/whitespace
-              record.technician = technicianName && technicianName.toString().trim() !== '' 
-                ? technicianName.toString().trim() 
-                : 'Unassigned';
+              if (techId) {
+                const technicianName = technicianMap.get(parseInt(techId.toString()));
+                record.technician = technicianName || 'Unassigned';
+              } else {
+                record.technician = 'Unassigned';
+              }
             } catch {
               record.technician = 'Unassigned';
             }
@@ -276,7 +348,7 @@ export async function GET(request: NextRequest) {
             break;
           case 'sla':
             // Get SLA information from template
-            record.sla = template?.slaServiceId ? `SLA ${template.slaServiceId}` : 'Standard SLA';
+            record.sla = template?.slaService?.name || 'Standard SLA';
             break;
           default:
             record[field] = '-';
@@ -285,6 +357,74 @@ export async function GET(request: NextRequest) {
 
       return record;
     });
+
+    // Apply client-side filters for JSON-stored fields
+    if (requestType) {
+      formattedData = formattedData.filter(record => 
+        record.requestType?.toLowerCase() === requestType.toLowerCase()
+      );
+    }
+
+    if (mode) {
+      formattedData = formattedData.filter(record => 
+        record.mode?.toLowerCase() === mode.toLowerCase()
+      );
+    }
+
+    if (priority) {
+      formattedData = formattedData.filter(record => 
+        record.priority?.toLowerCase() === priority.toLowerCase()
+      );
+    }
+
+    if (technicianId) {
+      if (technicianId === 'unassigned') {
+        // Filter for unassigned requests
+        formattedData = formattedData.filter(record => 
+          !record.technician || record.technician === 'Unassigned' || record.technician.trim() === ''
+        );
+      } else {
+        // Filter by specific technician ID
+        formattedData = formattedData.filter(record => 
+          record.technician && record.technician.toString() === technicianId.toString()
+        );
+      }
+    }
+
+    if (serviceCategoryId) {
+      formattedData = formattedData.filter(record => 
+        record.serviceCategory?.toString() === serviceCategoryId.toString()
+      );
+    }
+
+    // Date range filters for due by and resolved times
+    if (dueByTimeFrom) {
+      const fromDate = new Date(dueByTimeFrom);
+      formattedData = formattedData.filter(record => 
+        record.dueByTime && new Date(record.dueByTime) >= fromDate
+      );
+    }
+
+    if (dueByTimeTo) {
+      const toDate = new Date(dueByTimeTo + 'T23:59:59.999Z');
+      formattedData = formattedData.filter(record => 
+        record.dueByTime && new Date(record.dueByTime) <= toDate
+      );
+    }
+
+    if (resolvedTimeFrom) {
+      const fromDate = new Date(resolvedTimeFrom);
+      formattedData = formattedData.filter(record => 
+        record.resolvedTime && new Date(record.resolvedTime) >= fromDate
+      );
+    }
+
+    if (resolvedTimeTo) {
+      const toDate = new Date(resolvedTimeTo + 'T23:59:59.999Z');
+      formattedData = formattedData.filter(record => 
+        record.resolvedTime && new Date(record.resolvedTime) <= toDate
+      );
+    }
 
     return NextResponse.json({
       records: formattedData,

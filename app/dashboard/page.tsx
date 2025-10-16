@@ -33,13 +33,15 @@ import Link from 'next/link';
 interface DashboardStats {
   totalRequests: number;
   pendingRequests: number;
-  overdueRequests: number;
+  overdueRequests: number; // System-wide overdue (all requests)
+  myOverdueRequests: number; // Personal overdue (assigned to me)
   resolvedToday: number;
   myAssignedRequests: number;
   needClarification: number;
 }
 
 interface TechnicianStats {
+  id?: number;
   name: string;
   onHold: number;
   open: number;
@@ -215,7 +217,7 @@ export default function DashboardPage() {
                       <AlertCircle className="h-4 w-4 text-blue-600" />
                       <span className="text-sm">Need Clarification</span>
                     </div>
-                    <span className="font-bold text-blue-600">1</span>
+                    <span className="font-bold text-blue-600">{stats?.needClarification || 0}</span>
                   </div>
                   
                   <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
@@ -223,7 +225,7 @@ export default function DashboardPage() {
                       <Clock className="h-4 w-4 text-gray-600" />
                       <span className="text-sm">Requests Overdue</span>
                     </div>
-                    <span className="font-bold text-gray-600">0</span>
+                    <span className="font-bold text-gray-600">{stats?.myOverdueRequests || 0}</span>
                   </div>
                   
                   <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
@@ -231,7 +233,7 @@ export default function DashboardPage() {
                       <Calendar className="h-4 w-4 text-gray-600" />
                       <span className="text-sm">Requests Due Today</span>
                     </div>
-                    <span className="font-bold text-gray-600">0</span>
+                    <span className="font-bold text-gray-600">{stats?.resolvedToday || 0}</span>
                   </div>
                   
                   <div className="flex items-center justify-between p-3 bg-blue-50 rounded-lg">
@@ -239,7 +241,7 @@ export default function DashboardPage() {
                       <FileText className="h-4 w-4 text-blue-600" />
                       <span className="text-sm">Pending Requests</span>
                     </div>
-                    <span className="font-bold text-blue-600">5</span>
+                    <span className="font-bold text-blue-600">{stats?.pendingRequests || 0}</span>
                   </div>
                 </div>
               </CardContent>
@@ -296,36 +298,49 @@ export default function DashboardPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="border-b">
-                      <td className="py-2">Olle L. Del Rosario</td>
-                      <td className="text-center py-2 text-red-600 font-medium">26</td>
-                      <td className="text-center py-2 text-blue-600 font-medium">1</td>
-                      <td className="text-center py-2 text-red-600 font-medium">2</td>
-                    </tr>
-                    <tr className="border-b">
-                      <td className="py-2">Jhon Noel B. Sanchez</td>
-                      <td className="text-center py-2 text-red-600 font-medium">5</td>
-                      <td className="text-center py-2">0</td>
-                      <td className="text-center py-2 text-red-600 font-medium">0</td>
-                    </tr>
-                    <tr className="border-b">
-                      <td className="py-2">Others</td>
-                      <td className="text-center py-2 text-red-600 font-medium">5</td>
-                      <td className="text-center py-2 text-blue-600 font-medium">3</td>
-                      <td className="text-center py-2">0</td>
-                    </tr>
-                    <tr className="border-b">
-                      <td className="py-2">Unassigned</td>
-                      <td className="text-center py-2 text-red-600 font-medium">44</td>
-                      <td className="text-center py-2">0</td>
-                      <td className="text-center py-2">0</td>
-                    </tr>
-                    <tr className="border-b font-bold">
-                      <td className="py-2">Total</td>
-                      <td className="text-center py-2 text-red-600">80</td>
-                      <td className="text-center py-2 text-blue-600">4</td>
-                      <td className="text-center py-2 text-red-600">2</td>
-                    </tr>
+                    {technicianStats.filter(tech => tech.id !== -999).map((tech) => (
+                      <tr key={tech.id} className="border-b hover:bg-gray-50">
+                        <td className="py-2">{tech.name}</td>
+                        <td className="text-center py-2 text-red-600 font-medium">
+                          {tech.onHold}
+                        </td>
+                        <td className="text-center py-2 text-blue-600 font-medium">
+                          {tech.open}
+                        </td>
+                        <td className="text-center py-2 text-red-600 font-medium">
+                          {tech.overdue}
+                        </td>
+                      </tr>
+                    ))}
+                    {technicianStats.find(tech => tech.id === -999) && (
+                      <tr className="border-b font-bold bg-gray-50">
+                        <td className="py-2">Total</td>
+                        <td className="text-center py-2">
+                          <Link 
+                            href="/technician/requests?view=all&status=on_hold" 
+                            className="text-red-600 hover:underline cursor-pointer"
+                          >
+                            {technicianStats.find(tech => tech.id === -999)?.onHold || 0}
+                          </Link>
+                        </td>
+                        <td className="text-center py-2">
+                          <Link 
+                            href="/technician/requests?view=all&status=open" 
+                            className="text-blue-600 hover:underline cursor-pointer"
+                          >
+                            {technicianStats.find(tech => tech.id === -999)?.open || 0}
+                          </Link>
+                        </td>
+                        <td className="text-center py-2">
+                          <Link 
+                            href="/technician/requests?view=all&overdue=true" 
+                            className="text-red-600 hover:underline cursor-pointer"
+                          >
+                            {technicianStats.find(tech => tech.id === -999)?.overdue || 0}
+                          </Link>
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>

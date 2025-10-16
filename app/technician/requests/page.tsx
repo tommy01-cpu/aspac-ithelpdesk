@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useState, useEffect } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { 
@@ -293,6 +293,7 @@ const getTemplateTooltip = (request: RequestData) => {
 export default function MyRequestsPage() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const pathname = usePathname();
   const { data: session } = useSession();
   const [requests, setRequests] = useState<RequestData[]>([]);
   const [pagination, setPagination] = useState<PaginationData>({ total: 0, pages: 0, current: 1 });
@@ -346,6 +347,16 @@ export default function MyRequestsPage() {
     const urlAssignedTechnicianId = searchParams?.get('assignedTechnicianId');
     const urlAssignedToCurrentUser = searchParams?.get('assignedToCurrentUser');
     const urlFilter = searchParams?.get('filter');
+    const urlView = searchParams?.get('view');
+    
+    // Set view mode from URL parameter ONLY if explicitly set
+    // This prevents resetting viewMode when other params change
+    if (urlView === 'all') {
+      setViewMode('all');
+    } else if (urlView === 'assigned') {
+      setViewMode('assigned');
+    }
+    // If urlView is null/undefined, don't change the current viewMode
     
     // Set status filter from URL
     if (urlStatus) {
@@ -378,6 +389,7 @@ export default function MyRequestsPage() {
   useEffect(() => {
     if (session) {
       console.log('Session user:', session.user); // Debug log
+      console.log('Current viewMode:', viewMode); // Debug log
       console.log('Current statusFilter:', statusFilter); // Debug log
       console.log('Current URL params:', Object.fromEntries(searchParams?.entries() || [])); // Debug log
       fetchRequests();
@@ -391,7 +403,11 @@ export default function MyRequestsPage() {
       // Build query parameters based on filter mode
       let queryParams = `page=${currentPage}&limit=100`;
       
-      if (viewMode === 'assigned') {
+      // Always read view mode from URL first, fallback to state
+      const urlView = searchParams?.get('view');
+      const currentViewMode = urlView || viewMode;
+      
+      if (currentViewMode === 'assigned') {
         // Get URL filtering parameters for technician-specific filtering
         const urlStatus = searchParams?.get('status');
         const urlFilter = searchParams?.get('filter');
@@ -413,11 +429,14 @@ export default function MyRequestsPage() {
           // Only default to current user's assigned requests when no specific technician is requested
           queryParams += `&assignedToCurrentUser=true`;
         }
-      }
-      
-      // Add status filter if specified and not using URL filtering for assigned view
-      if (statusFilter && statusFilter !== 'all' && viewMode !== 'assigned') {
-        queryParams += `&status=${statusFilter}`;
+      } else {
+        // For 'all' view mode, add status filter from URL or state
+        const urlStatus = searchParams?.get('status');
+        if (urlStatus) {
+          queryParams += `&status=${urlStatus}`;
+        } else if (statusFilter && statusFilter !== 'all') {
+          queryParams += `&status=${statusFilter}`;
+        }
       }
       
       // Add approval status filter if specified
@@ -432,9 +451,11 @@ export default function MyRequestsPage() {
       // }
       
       console.log('🔍 Final query params:', queryParams);
+      console.log('📍 View Mode:', currentViewMode);
+      console.log('🌐 API Endpoint:', currentViewMode === 'all' ? '/api/requests' : '/api/technician/requests');
       
       // Choose the API endpoint based on view mode
-      const apiEndpoint = viewMode === 'all' ? '/api/requests' : '/api/technician/requests';
+      const apiEndpoint = currentViewMode === 'all' ? '/api/requests' : '/api/technician/requests';
       const response = await fetch(`${apiEndpoint}?${queryParams}`);
       
       if (!response.ok) {
@@ -516,6 +537,24 @@ export default function MyRequestsPage() {
       case 'closed': return <CheckCircle className="h-4 w-4" />;
       default: return <AlertCircle className="h-4 w-4" />;
     }
+  };
+
+  // Build the "from" URL with current filters to preserve state when navigating back
+  const buildFromUrl = () => {
+    const currentParams = new URLSearchParams();
+    
+    // Add all current search params to preserve the exact state
+    if (searchParams) {
+      searchParams.forEach((value, key) => {
+        currentParams.set(key, value);
+      });
+    }
+    
+    // Don't add defaults - preserve exactly what's in the URL
+    // The URL already has the correct view mode from when user selected it
+    
+    const queryString = currentParams.toString();
+    return `/technician/requests${queryString ? `?${queryString}` : ''}`;
   };
 
   const handlePageChange = (page: number) => {
@@ -641,7 +680,18 @@ export default function MyRequestsPage() {
                         {/* View Mode Filters - Responsive */}
                         <div className="flex items-center gap-2">
                           <Filter className="h-4 w-4 text-gray-500" />
-                          <Select value={viewMode} onValueChange={(value: 'assigned' | 'all') => setViewMode(value)}>
+                          <Select 
+                            value={viewMode} 
+                            onValueChange={(value: 'assigned' | 'all') => {
+                              // Update state
+                              setViewMode(value);
+                              
+                              // Update URL to preserve filter when navigating
+                              const params = new URLSearchParams(searchParams?.toString() || '');
+                              params.set('view', value);
+                              router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+                            }}
+                          >
                             <SelectTrigger className="w-full sm:w-60 bg-white/50">
                               <SelectValue />
                             </SelectTrigger>
@@ -794,7 +844,7 @@ export default function MyRequestsPage() {
                               return (
                                 <TooltipProvider key={request.id}>
                                   <Link
-                                    href={`/requests/view/${request.id}?from=/technician/requests`}
+                                    href={`/requests/view/${request.id}?from=${encodeURIComponent(buildFromUrl())}`}
                                     className={`grid gap-2 px-3 py-3 transition-all duration-200 cursor-pointer border-l-4 border-transparent hover:border-blue-400 ${getRowBackgroundColor(
                                       request.status
                                     )}`}
@@ -961,7 +1011,7 @@ export default function MyRequestsPage() {
                             return (
                               <Link
                                 key={request.id}
-                                href={`/requests/view/${request.id}?from=/technician/requests`}
+                                href={`/requests/view/${request.id}?from=${encodeURIComponent(buildFromUrl())}`}
                                 className={`block bg-white border border-slate-200 rounded-lg p-3 cursor-pointer transition-all duration-200 hover:shadow-md ${getRowBackgroundColor(
                                   request.status
                                 )}`}

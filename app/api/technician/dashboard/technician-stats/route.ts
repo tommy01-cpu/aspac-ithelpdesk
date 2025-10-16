@@ -83,12 +83,10 @@ export async function GET(request: NextRequest) {
           }
         }),
 
-        // Unassigned overdue
+        // Unassigned overdue - only status 'open' and has due date
         prisma.request.count({
           where: {
-            status: {
-              in: ['open', 'on_hold']
-            },
+            status: 'open',
             OR: [
               {
                 formData: {
@@ -106,6 +104,24 @@ export async function GET(request: NextRequest) {
               }
             ],
             AND: [
+              {
+                NOT: {
+                  OR: [
+                    {
+                      formData: {
+                        path: ['slaDueDate'],
+                        equals: Prisma.AnyNull
+                      }
+                    },
+                    {
+                      formData: {
+                        path: ['slaDueDate'],
+                        equals: ''
+                      }
+                    }
+                  ]
+                }
+              },
               {
                 formData: {
                   path: ['slaDueDate'],
@@ -192,7 +208,7 @@ export async function GET(request: NextRequest) {
             }
           }),
           
-          // Overdue requests (past due date based on SLA)
+          // Overdue requests (past due date based on SLA) - only status 'open' and has due date
           prisma.request.count({
             where: {
               OR: [
@@ -209,10 +225,26 @@ export async function GET(request: NextRequest) {
                   }
                 }
               ],
-              status: {
-                in: ['open', 'on_hold']
-              },
+              status: 'open',
               AND: [
+                {
+                  NOT: {
+                    OR: [
+                      {
+                        formData: {
+                          path: ['slaDueDate'],
+                          equals: Prisma.AnyNull
+                        }
+                      },
+                      {
+                        formData: {
+                          path: ['slaDueDate'],
+                          equals: ''
+                        }
+                      }
+                    ]
+                  }
+                },
                 {
                   formData: {
                     path: ['slaDueDate'],
@@ -291,12 +323,10 @@ export async function GET(request: NextRequest) {
         }
       }),
 
-      // Others overdue
+      // Others overdue - only status 'open' and has due date
       prisma.request.count({
         where: {
-          status: {
-            in: ['open', 'on_hold']
-          },
+          status: 'open',
           NOT: {
             OR: technicians.flatMap(tech => [
               {
@@ -318,6 +348,24 @@ export async function GET(request: NextRequest) {
             not: Prisma.JsonNull
           },
           AND: [
+            {
+              NOT: {
+                OR: [
+                  {
+                    formData: {
+                      path: ['slaDueDate'],
+                      equals: Prisma.AnyNull
+                    }
+                  },
+                  {
+                    formData: {
+                      path: ['slaDueDate'],
+                      equals: ''
+                    }
+                  }
+                ]
+              }
+            },
             {
               formData: {
                 path: ['slaDueDate'],
@@ -375,12 +423,10 @@ export async function GET(request: NextRequest) {
         }
       }),
 
-      // Unassigned overdue
+      // Unassigned overdue - only status 'open' and has due date
       prisma.request.count({
         where: {
-          status: {
-            in: ['open', 'on_hold']
-          },
+          status: 'open',
           OR: [
             {
               formData: {
@@ -398,6 +444,24 @@ export async function GET(request: NextRequest) {
             }
           ],
           AND: [
+            {
+              NOT: {
+                OR: [
+                  {
+                    formData: {
+                      path: ['slaDueDate'],
+                      equals: Prisma.AnyNull
+                    }
+                  },
+                  {
+                    formData: {
+                      path: ['slaDueDate'],
+                      equals: ''
+                    }
+                  }
+                ]
+              }
+            },
             {
               formData: {
                 path: ['slaDueDate'],

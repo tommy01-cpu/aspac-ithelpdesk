@@ -1144,7 +1144,10 @@ This action cannot be undone.`,
       return;
     }
     
-    if (technicianName !== 'Total' && technicianName !== 'Unassigned') {
+    // For "Total" row, set view=all to show ALL requests in the system
+    if (technicianName === 'Total') {
+      params.set('view', 'all');
+    } else if (technicianName !== 'Unassigned') {
       if (technicianName === 'Others') {
         params.set('assignedTechnicianId', 'others');
         params.set('technicianName', 'Others');
