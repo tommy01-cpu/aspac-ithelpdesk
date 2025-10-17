@@ -1132,6 +1132,7 @@ This action cannot be undone.`,
         break;
     }
     
+    params.set('fromDashboard', 'true'); // Mark as coming from dashboard
     window.location.href = `/technician/requests?${params.toString()}`;
   };
 
@@ -1169,6 +1170,7 @@ This action cannot be undone.`,
       }
     }
     
+    params.set('fromDashboard', 'true'); // Mark as coming from dashboard
     window.location.href = `/technician/requests?${params.toString()}`;
   };
 
@@ -1177,6 +1179,7 @@ This action cannot be undone.`,
     const params = new URLSearchParams();
     params.set('assignedToCurrentUser', 'true'); // Use a flag for current user
     params.set('status', 'on_hold,open'); // Multiple statuses
+    params.set('fromDashboard', 'true'); // Mark as coming from dashboard
     window.location.href = `/technician/requests?${params.toString()}`;
   };
 

@@ -27,6 +27,9 @@ import NotificationDropdown from "@/components/NotificationDropdown";
 import { useNotificationPanel } from "@/contexts/notification-context";
 
 export default function AppHeader() {
+
+  
+  console.log = function () {};
   const { data: session } = useSession();
   const { openNotificationPanel } = useNotificationPanel();
   const [imgError, setImgError] = useState(false);

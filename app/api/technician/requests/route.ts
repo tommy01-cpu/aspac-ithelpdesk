@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     }
 
     const { searchParams } = new URL(request.url);
-    const limit = Number(searchParams.get('limit')) || 25;
+    const limit = Number(searchParams.get('limit')) || 50;
     const page = Number(searchParams.get('page')) || 1;
     const skip = (page - 1) * limit;
     
@@ -48,6 +48,17 @@ export async function GET(request: Request) {
     const departmentHead = searchParams.get('departmentHead');
     const approvalFilter = searchParams.get('approvals');
     const searchTerm = searchParams.get('search');
+    const typeFilter = searchParams.get('type');
+    const priorityFilter = searchParams.get('priority');
+    const dateFrom = searchParams.get('dateFrom');
+    const dateTo = searchParams.get('dateTo');
+    const dueFrom = searchParams.get('dueFrom');
+    const dueTo = searchParams.get('dueTo');
+    const resolvedFrom = searchParams.get('resolvedFrom');
+    const resolvedTo = searchParams.get('resolvedTo');
+    const requesterId = searchParams.get('requesterId');
+    const templateId = searchParams.get('templateId');
+    const categoryId = searchParams.get('categoryId');
 
     console.log('🔍 DEBUG: Filtering parameters:', {
       statusFilter,
@@ -56,7 +67,18 @@ export async function GET(request: Request) {
       departmentId,
       departmentHead,
       approvalFilter,
-      searchTerm
+      searchTerm,
+      typeFilter,
+      priorityFilter,
+      dateFrom,
+      dateTo,
+      dueFrom,
+      dueTo,
+      resolvedFrom,
+      resolvedTo,
+      requesterId,
+      templateId,
+      categoryId
     });
 
     // Get current user's technician record
@@ -103,6 +125,19 @@ export async function GET(request: Request) {
         if (statuses.length > 0) {
           conditions.push({ status: { in: statuses } });
         }
+      } else if (statusFilter === 'for_approval') {
+        // For "for_approval" status, only show requests with pending approvals
+        // Exclude rejected approvals and requests with no approvals
+        conditions.push({ status: 'for_approval' });
+        conditions.push({
+          approvals: {
+            some: {
+              status: {
+                in: ['pending_approval', 'for_clarification']
+              }
+            }
+          }
+        });
       } else {
         conditions.push({ status: statusFilter });
       }
@@ -207,6 +242,214 @@ export async function GET(request: Request) {
       }
     }
     
+    // Type filtering (Service vs Incident)
+    if (typeFilter && typeFilter !== 'all') {
+      conditions.push({
+        formData: {
+          path: ['4'], // Field ID 4 is the type field
+          equals: typeFilter
+        }
+      });
+    }
+    
+    // Priority filtering
+    if (priorityFilter && priorityFilter !== 'all') {
+      conditions.push({
+        formData: {
+          path: ['2'], // Field ID 2 is the priority field
+          string_contains: priorityFilter,
+          mode: 'insensitive'
+        }
+      });
+    }
+    
+    // Approval status filtering
+    if (approvalFilter && approvalFilter !== 'ALL') {
+      if (approvalFilter === 'approved') {
+        // For approved: ALL approvals must be approved (none should be pending, rejected, or for_clarification)
+        conditions.push({
+          approvals: {
+            every: {
+              status: 'approved'
+            }
+          }
+        });
+        // Also ensure there is at least one approval
+        conditions.push({
+          approvals: {
+            some: {}
+          }
+        });
+      } else if (approvalFilter === 'pending_approval') {
+        // For pending approval: has at least one pending AND no rejected/for_clarification AND not cancelled
+        conditions.push({
+          AND: [
+            {
+              approvals: {
+                some: {
+                  status: 'pending_approval'
+                }
+              }
+            },
+            {
+              approvals: {
+                none: {
+                  status: {
+                    in: ['rejected', 'for_clarification']
+                  }
+                }
+              }
+            },
+            {
+              status: {
+                not: 'cancelled'
+              }
+            }
+          ]
+        });
+      } else if (approvalFilter === 'rejected') {
+        // For rejected: has at least one rejected approval
+        conditions.push({
+          approvals: {
+            some: {
+              status: 'rejected'
+            }
+          }
+        });
+      } else if (approvalFilter === 'for_clarification') {
+        // For clarification: has at least one for_clarification approval
+        conditions.push({
+          approvals: {
+            some: {
+              status: 'for_clarification'
+            }
+          }
+        });
+      } else {
+        // For other statuses: at least one approval with that status
+        conditions.push({
+          approvals: {
+            some: {
+              status: approvalFilter as any
+            }
+          }
+        });
+      }
+    }
+    
+    // Created date range filtering
+    if (dateFrom || dateTo) {
+      const dateCondition: any = {};
+      if (dateFrom) {
+        dateCondition.gte = new Date(dateFrom);
+      }
+      if (dateTo) {
+        // Add one day to include the entire "to" date
+        const toDate = new Date(dateTo);
+        toDate.setDate(toDate.getDate() + 1);
+        dateCondition.lt = toDate;
+      }
+      conditions.push({
+        createdAt: dateCondition
+      });
+    }
+    
+    // Due date range filtering - only include requests that have a due date
+    if (dueFrom || dueTo) {
+      // First, ensure due date is not null
+      conditions.push({
+        formData: {
+          path: ['slaDueDate'],
+          not: Prisma.JsonNull
+        }
+      });
+      
+      if (dueFrom) {
+        conditions.push({
+          formData: {
+            path: ['slaDueDate'],
+            gte: new Date(dueFrom).toISOString()
+          }
+        });
+      }
+      if (dueTo) {
+        // Add one day to include the entire "to" date
+        const dueTo_date = new Date(dueTo);
+        dueTo_date.setDate(dueTo_date.getDate() + 1);
+        conditions.push({
+          formData: {
+            path: ['slaDueDate'],
+            lt: dueTo_date.toISOString()
+          }
+        });
+      }
+    }
+    
+    // Resolved date range filtering - only include requests that have a resolution date
+    if (resolvedFrom || resolvedTo) {
+      // First, ensure resolution date is not null
+      conditions.push({
+        formData: {
+          path: ['resolution', 'resolvedAt'],
+          not: Prisma.JsonNull
+        }
+      });
+      
+      if (resolvedFrom) {
+        conditions.push({
+          formData: {
+            path: ['resolution', 'resolvedAt'],
+            gte: new Date(resolvedFrom).toISOString()
+          }
+        });
+      }
+      if (resolvedTo) {
+        // Add one day to include the entire "to" date
+        const resolvedTo_date = new Date(resolvedTo);
+        resolvedTo_date.setDate(resolvedTo_date.getDate() + 1);
+        conditions.push({
+          formData: {
+            path: ['resolution', 'resolvedAt'],
+            lt: resolvedTo_date.toISOString()
+          }
+        });
+      }
+    }
+    
+    // Requester (userId) filtering
+    if (requesterId && requesterId !== 'all') {
+      conditions.push({
+        userId: parseInt(requesterId)
+      });
+    }
+    
+    // Department filtering (via user relationship)
+    if (departmentId && departmentId !== 'all') {
+      conditions.push({
+        user: {
+          userDepartment: {
+            id: parseInt(departmentId)
+          }
+        }
+      });
+    }
+    
+    // Template filtering
+    if (templateId && templateId !== 'all') {
+      conditions.push({
+        templateId: parseInt(templateId)
+      });
+    }
+    
+    // Service Category filtering (via template relationship)
+    if (categoryId && categoryId !== 'all') {
+      conditions.push({
+        template: {
+          categoryId: parseInt(categoryId)
+        }
+      });
+    }
+    
     // Combine all conditions using AND
     let whereClause: any = {};
     if (conditions.length > 0) {
@@ -218,25 +461,96 @@ export async function GET(request: Request) {
 
     // Add search functionality
     if (searchTerm) {
-      const searchConditions = [
+      // Note: string_contains for JSON fields in PostgreSQL is case-sensitive
+      // To handle case-insensitive search, we search with both original and lowercase terms
+      const lowerSearchTerm = searchTerm.toLowerCase();
+      const upperSearchTerm = searchTerm.toUpperCase();
+      const titleSearchTerm = searchTerm.charAt(0).toUpperCase() + searchTerm.slice(1).toLowerCase();
+      
+      const searchConditions: any[] = [
+        // Subject field - try multiple case variations
         {
           formData: {
-            path: ['8'], // Subject field
-            string_contains: searchTerm,
-            mode: 'insensitive'
+            path: ['8'],
+            string_contains: searchTerm
           }
         },
         {
           formData: {
-            path: ['1'], // Requester name field
-            string_contains: searchTerm,
-            mode: 'insensitive'
+            path: ['8'],
+            string_contains: lowerSearchTerm
           }
         },
         {
-          id: isNaN(parseInt(searchTerm)) ? -1 : parseInt(searchTerm) // Search by ID if numeric
+          formData: {
+            path: ['8'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['8'],
+            string_contains: titleSearchTerm
+          }
+        },
+        // Description field - try multiple case variations
+        {
+          formData: {
+            path: ['9'],
+            string_contains: searchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: lowerSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: titleSearchTerm
+          }
+        },
+        // Requester name field - try multiple case variations
+        {
+          formData: {
+            path: ['1'],
+            string_contains: searchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: lowerSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: titleSearchTerm
+          }
         }
       ];
+      
+      // Add ID search if numeric
+      if (!isNaN(parseInt(searchTerm))) {
+        searchConditions.push({
+          id: parseInt(searchTerm)
+        });
+      }
 
       // Combine existing where clause with search conditions
       if (Object.keys(whereClause).length > 0) {
@@ -307,79 +621,131 @@ export async function GET(request: Request) {
       slaDueDate: (requests[0].formData as any)?.slaDueDate
     } : 'No requests');
 
-    // Enhance requests with template information
-    const enhancedRequests = await Promise.all(
-      requests.map(async (request) => {
-        let templateName = 'Unknown Template';
-        let templateType = 'SERVICE';
-        
-        try {
-          // Get template information - templateId is string, need to convert or find by string
-          const template = await prisma.template.findFirst({
-            where: { 
-              OR: [
-                { id: parseInt(request.templateId) || 0 },
-                { name: { contains: request.templateId } }
-              ]
-            },
-            select: {
-              name: true,
-              type: true,
-              category: {
-                select: {
-                  name: true
-                }
-              }
-            }
-          });
-          
-          if (template) {
-            templateName = template.name;
-            templateType = template.type;
+    // ⚡ OPTIMIZATION: Batch fetch all templates and technicians in TWO queries instead of N*2 queries
+    // Extract unique template IDs
+    const templateIds = new Set<number>();
+    requests.forEach(request => {
+      const templateId = parseInt(request.templateId);
+      if (!isNaN(templateId)) {
+        templateIds.add(templateId);
+      }
+    });
+    
+    // Batch fetch templates
+    const templates = templateIds.size > 0 
+      ? await prisma.template.findMany({
+          where: { id: { in: Array.from(templateIds) } },
+          select: {
+            id: true,
+            name: true,
+            type: true,
+            category: { select: { name: true } }
           }
-        } catch (templateError) {
-          console.warn('Error fetching template for request', request.id, ':', templateError);
+        })
+      : [];
+    
+    // Create template lookup map
+    const templateMap = new Map(templates.map(t => [t.id, t]));
+    
+    // Extract unique technician IDs
+    const technicianIds = new Set<number>();
+    requests.forEach(request => {
+      const formDataObj = request.formData as Record<string, any> || {};
+      const assignedTechnicianId = formDataObj.assignedTechnicianId;
+      if (assignedTechnicianId) {
+        const techId = parseInt(assignedTechnicianId);
+        if (!isNaN(techId)) {
+          technicianIds.add(techId);
         }
-
-        // Extract requester information
-        const requestWithUser = request as typeof request & { 
-          user?: { 
-            emp_fname?: string; 
-            emp_lname?: string; 
-            emp_email?: string; 
-          } 
-        };
-        
-        const formDataObj = request.formData as Record<string, any> || {};
-        
-        const requesterName = requestWithUser.user ? 
-          `${requestWithUser.user.emp_fname || ''} ${requestWithUser.user.emp_lname || ''}`.trim() : 
-          (formDataObj.requesterName || 'Unknown');
-        
-        const requesterEmail = requestWithUser.user?.emp_email || formDataObj.requesterEmail || '';
-        
-        // Extract assigned technician information from formData
-        const assignedTechnicianName = formDataObj.assignedTechnicianName || session.user.name || 'You';
-        const assignedTechnicianEmail = formDataObj.assignedTechnicianEmail || session.user.email || '';
-
-        // Calculate or extract due date
-        const dueBy = formDataObj.dueBy || formDataObj.slaDueDate || null;
-
-        return {
-          ...request,
-          templateName,
-          templateType,
-          type: templateType.toLowerCase(),
-          categoryName: request.templateId ? 'Service Request' : 'Incident',
-          formData: request.formData || {},
-          requesterName,
-          requesterEmail,
-          assignedTechnicianName,
-          assignedTechnicianEmail,
-          dueBy
-        };
-      })
+      }
+    });
+    
+    // Batch fetch ALL technicians in ONE query
+    const technicianData = technicianIds.size > 0 
+      ? await prisma.users.findMany({
+          where: { id: { in: Array.from(technicianIds) } },
+          select: {
+            id: true,
+            emp_fname: true,
+            emp_lname: true,
+            emp_email: true,
+            department: true,
+            emp_code: true,
+            post_des: true
+          }
+        })
+      : [];
+    
+    // Create technician lookup map
+    const technicianMap = new Map(
+      technicianData.map(tech => [
+        tech.id,
+        {
+          userId: tech.id,
+          name: `${tech.emp_fname} ${tech.emp_lname}`.trim(),
+          email: tech.emp_email || '',
+          department: tech.department || null,
+          empCode: tech.emp_code || null,
+          position: tech.post_des || null,
+          isActive: true
+        }
+      ])
     );
+    
+    console.log(`⚡ Batch fetched ${templates.length} templates + ${technicianData.length} technicians in 2 queries (instead of ${requests.length * 2} queries)`);
+
+    // Enhance requests using the Maps (no database calls in the loop)
+    const enhancedRequests = requests.map(request => {
+      // Get template info from map
+      const templateId = parseInt(request.templateId);
+      const template = templateMap.get(templateId);
+      const templateName = template?.name || 'Unknown Template';
+      const templateType = template?.type || 'SERVICE';
+      
+      // Extract requester information
+      const requestWithUser = request as typeof request & { 
+        user?: { 
+          emp_fname?: string; 
+          emp_lname?: string; 
+          emp_email?: string; 
+        } 
+      };
+      
+      const formDataObj = request.formData as Record<string, any> || {};
+      
+      const requesterName = requestWithUser.user ? 
+        `${requestWithUser.user.emp_fname || ''} ${requestWithUser.user.emp_lname || ''}`.trim() : 
+        (formDataObj.requesterName || 'Unknown');
+      
+      const requesterEmail = requestWithUser.user?.emp_email || formDataObj.requesterEmail || '';
+      
+      // Get technician info from map
+      let assignedTechnician = null;
+      const assignedTechnicianId = formDataObj.assignedTechnicianId;
+      
+      if (assignedTechnicianId) {
+        const techId = parseInt(assignedTechnicianId);
+        if (!isNaN(techId)) {
+          assignedTechnician = technicianMap.get(techId) || null;
+        }
+      }
+
+      // Calculate or extract due date
+      const dueBy = formDataObj.dueBy || formDataObj.slaDueDate || null;
+
+      return {
+        ...request,
+        templateName,
+        templateType,
+        type: templateType.toLowerCase(),
+        categoryName: request.templateId ? 'Service Request' : 'Incident',
+        formData: request.formData || {},
+        requesterName,
+        requesterEmail,
+        assignedTechnician,
+        dueBy
+      };
+    });
 
     // Get total count for pagination based on the same where clause
     const totalCount = await prisma.request.count({

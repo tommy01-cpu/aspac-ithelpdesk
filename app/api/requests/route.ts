@@ -1573,9 +1573,22 @@ export async function GET(request: Request) {
     const departmentId = searchParams.get('departmentId');
     const departmentHead = searchParams.get('departmentHead');
     const page = parseInt(searchParams.get('page') || '1');
-    const limit = parseInt(searchParams.get('limit') || '10');
+    const limit = parseInt(searchParams.get('limit') || '50');
+    const searchTerm = searchParams.get('search');
+    const priorityFilter = searchParams.get('priority');
+    const dateFrom = searchParams.get('dateFrom');
+    const dateTo = searchParams.get('dateTo');
+    const dueFrom = searchParams.get('dueFrom');
+    const dueTo = searchParams.get('dueTo');
+    const resolvedFrom = searchParams.get('resolvedFrom');
+    const resolvedTo = searchParams.get('resolvedTo');
+    const approvalFilter = searchParams.get('approvals');
+    const assignedTechnicianId = searchParams.get('assignedTechnicianId');
+    const requesterId = searchParams.get('requesterId');
+    const templateId = searchParams.get('templateId');
+    const categoryId = searchParams.get('categoryId');
 
-    console.log('GET /api/requests - userId:', userId, 'status:', status, 'type:', type, 'myRequests:', myRequests, 'departmentId:', departmentId, 'departmentHead:', departmentHead);
+    console.log('GET /api/requests - userId:', userId, 'status:', status, 'type:', type, 'myRequests:', myRequests, 'departmentId:', departmentId, 'departmentHead:', departmentHead, 'search:', searchTerm, 'priority:', priorityFilter, 'assignedTechnicianId:', assignedTechnicianId, 'requesterId:', requesterId, 'templateId:', templateId, 'categoryId:', categoryId, 'resolvedFrom:', resolvedFrom, 'resolvedTo:', resolvedTo);
 
     // Build where clause for filtering
     let whereClause: any = {};
@@ -1665,8 +1678,445 @@ export async function GET(request: Request) {
       }
     }
 
-    if (type) {
-      whereClause.type = type;
+    // Type filtering (Service vs Incident) - stored in formData field 4
+    if (type && type !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      whereClause.AND.push({
+        formData: {
+          path: ['4'], // Field ID 4 is the type field
+          string_contains: type,
+          mode: 'insensitive'
+        }
+      });
+    }
+    
+    // Priority filtering
+    if (priorityFilter && priorityFilter !== 'all') {
+      // Add condition using AND array if it exists, otherwise create it
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      whereClause.AND.push({
+        formData: {
+          path: ['2'], // Field ID 2 is the priority field
+          string_contains: priorityFilter,
+          mode: 'insensitive'
+        }
+      });
+    }
+    
+    // Approval status filtering
+    if (approvalFilter && approvalFilter !== 'ALL') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      if (approvalFilter === 'approved') {
+        // For approved: ALL approvals must be approved (none should be pending, rejected, or for_clarification)
+        whereClause.AND.push({
+          approvals: {
+            every: {
+              status: 'approved'
+            }
+          }
+        });
+        // Also ensure there is at least one approval
+        whereClause.AND.push({
+          approvals: {
+            some: {}
+          }
+        });
+      } else if (approvalFilter === 'pending_approval') {
+        // For pending approval: has at least one pending AND no rejected/for_clarification AND not cancelled
+        whereClause.AND.push({
+          AND: [
+            {
+              approvals: {
+                some: {
+                  status: 'pending_approval'
+                }
+              }
+            },
+            {
+              approvals: {
+                none: {
+                  status: {
+                    in: ['rejected', 'for_clarification']
+                  }
+                }
+              }
+            },
+            {
+              status: {
+                not: 'cancelled'
+              }
+            }
+          ]
+        });
+      } else if (approvalFilter === 'rejected') {
+        // For rejected: has at least one rejected approval
+        whereClause.AND.push({
+          approvals: {
+            some: {
+              status: 'rejected'
+            }
+          }
+        });
+      } else if (approvalFilter === 'for_clarification') {
+        // For clarification: has at least one for_clarification approval
+        whereClause.AND.push({
+          approvals: {
+            some: {
+              status: 'for_clarification'
+            }
+          }
+        });
+      } else {
+        // For other statuses: at least one approval with that status
+        whereClause.AND.push({
+          approvals: {
+            some: {
+              status: approvalFilter as any
+            }
+          }
+        });
+      }
+    }
+    
+    // Assigned Technician filtering
+    if (assignedTechnicianId && assignedTechnicianId !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      if (assignedTechnicianId === 'unassigned') {
+        // Filter for unassigned requests
+        whereClause.AND.push({
+          OR: [
+            {
+              formData: {
+                path: ['assignedTechnicianId'],
+                equals: null
+              }
+            },
+            {
+              NOT: {
+                formData: {
+                  path: ['assignedTechnicianId'],
+                  not: Prisma.JsonNull
+                }
+              }
+            }
+          ]
+        });
+      } else {
+        // Filter by specific technician ID
+        const techId = parseInt(assignedTechnicianId);
+        whereClause.AND.push({
+          OR: [
+            {
+              formData: {
+                path: ['assignedTechnicianId'],
+                equals: techId
+              }
+            },
+            {
+              formData: {
+                path: ['assignedTechnicianId'],
+                equals: techId.toString()
+              }
+            }
+          ]
+        });
+      }
+    }
+    
+    // Requester (userId) filtering
+    if (requesterId && requesterId !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      const reqId = parseInt(requesterId);
+      whereClause.AND.push({
+        userId: reqId
+      });
+    }
+    
+    // Department filtering (via user relationship)
+    if (departmentId && departmentId !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      const deptId = parseInt(departmentId);
+      whereClause.AND.push({
+        user: {
+          userDepartment: {
+            id: deptId
+          }
+        }
+      });
+    }
+    
+    // Template filtering
+    if (templateId && templateId !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      const tmpId = parseInt(templateId);
+      whereClause.AND.push({
+        templateId: tmpId
+      });
+    }
+    
+    // Service Category filtering (via template relationship)
+    if (categoryId && categoryId !== 'all') {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      const catId = parseInt(categoryId);
+      whereClause.AND.push({
+        template: {
+          categoryId: catId
+        }
+      });
+    }
+    
+    // Created date range filtering
+    if (dateFrom || dateTo) {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      const dateCondition: any = {};
+      if (dateFrom) {
+        dateCondition.gte = new Date(dateFrom);
+      }
+      if (dateTo) {
+        // Add one day to include the entire "to" date
+        const toDate = new Date(dateTo);
+        toDate.setDate(toDate.getDate() + 1);
+        dateCondition.lt = toDate;
+      }
+      
+      whereClause.AND.push({
+        createdAt: dateCondition
+      });
+    }
+    
+    // Due date range filtering - only include requests that have a due date
+    if (dueFrom || dueTo) {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      // Create condition that ensures due date is not null
+      const dueConditions: any[] = [
+        {
+          formData: {
+            path: ['slaDueDate'],
+            not: Prisma.JsonNull
+          }
+        }
+      ];
+      
+      if (dueFrom) {
+        dueConditions.push({
+          formData: {
+            path: ['slaDueDate'],
+            gte: new Date(dueFrom).toISOString()
+          }
+        });
+      }
+      if (dueTo) {
+        // Add one day to include the entire "to" date
+        const dueTo_date = new Date(dueTo);
+        dueTo_date.setDate(dueTo_date.getDate() + 1);
+        dueConditions.push({
+          formData: {
+            path: ['slaDueDate'],
+            lt: dueTo_date.toISOString()
+          }
+        });
+      }
+      
+      whereClause.AND.push({
+        AND: dueConditions
+      });
+    }
+    
+    // Resolved date range filtering - only include requests that have a resolution date
+    if (resolvedFrom || resolvedTo) {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      // Create condition that ensures resolution date is not null
+      const resolvedConditions: any[] = [
+        {
+          formData: {
+            path: ['resolution', 'resolvedAt'],
+            not: Prisma.JsonNull
+          }
+        }
+      ];
+      
+      if (resolvedFrom) {
+        resolvedConditions.push({
+          formData: {
+            path: ['resolution', 'resolvedAt'],
+            gte: new Date(resolvedFrom).toISOString()
+          }
+        });
+      }
+      if (resolvedTo) {
+        // Add one day to include the entire "to" date
+        const resolvedTo_date = new Date(resolvedTo);
+        resolvedTo_date.setDate(resolvedTo_date.getDate() + 1);
+        resolvedConditions.push({
+          formData: {
+            path: ['resolution', 'resolvedAt'],
+            lt: resolvedTo_date.toISOString()
+          }
+        });
+      }
+      
+      whereClause.AND.push({
+        AND: resolvedConditions
+      });
+    }
+    
+    // Search functionality
+    if (searchTerm) {
+      if (!whereClause.AND) {
+        whereClause.AND = [];
+      } else if (!Array.isArray(whereClause.AND)) {
+        whereClause.AND = [whereClause.AND];
+      }
+      
+      // Note: string_contains for JSON fields in PostgreSQL is case-sensitive
+      // To handle case-insensitive search, we search with multiple case variations
+      const lowerSearchTerm = searchTerm.toLowerCase();
+      const upperSearchTerm = searchTerm.toUpperCase();
+      const titleSearchTerm = searchTerm.charAt(0).toUpperCase() + searchTerm.slice(1).toLowerCase();
+      
+      const searchConditions: any[] = [
+        // Subject field - try multiple case variations
+        {
+          formData: {
+            path: ['8'],
+            string_contains: searchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['8'],
+            string_contains: lowerSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['8'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['8'],
+            string_contains: titleSearchTerm
+          }
+        },
+        // Description field - try multiple case variations
+        {
+          formData: {
+            path: ['9'],
+            string_contains: searchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: lowerSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['9'],
+            string_contains: titleSearchTerm
+          }
+        },
+        // Requester name field - try multiple case variations
+        {
+          formData: {
+            path: ['1'],
+            string_contains: searchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: lowerSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: upperSearchTerm
+          }
+        },
+        {
+          formData: {
+            path: ['1'],
+            string_contains: titleSearchTerm
+          }
+        }
+      ];
+      
+      // Add ID search if numeric
+      if (!isNaN(parseInt(searchTerm))) {
+        searchConditions.push({
+          id: parseInt(searchTerm)
+        });
+      }
+      
+      whereClause.AND.push({
+        OR: searchConditions
+      });
     }
 
     console.log('WHERE clause:', JSON.stringify(whereClause, null, 2));
@@ -1725,9 +2175,77 @@ export async function GET(request: Request) {
 
     const totalPages = Math.ceil(total / limit);
 
+    // ⚡ OPTIMIZATION: Batch fetch all assigned technicians in ONE query instead of N queries
+    // Extract all unique technician IDs from requests
+    const technicianIds = new Set<number>();
+    requests.forEach(request => {
+      const formDataObj = request.formData as Record<string, any> || {};
+      const assignedTechnicianId = formDataObj.assignedTechnicianId;
+      if (assignedTechnicianId) {
+        const techId = parseInt(assignedTechnicianId);
+        if (!isNaN(techId)) {
+          technicianIds.add(techId);
+        }
+      }
+    });
+
+    // Fetch ALL technicians in a SINGLE database query
+    const technicianData = technicianIds.size > 0 
+      ? await prisma.users.findMany({
+          where: { id: { in: Array.from(technicianIds) } },
+          select: {
+            id: true,
+            emp_fname: true,
+            emp_lname: true,
+            emp_email: true,
+            department: true,
+            emp_code: true,
+            post_des: true
+          }
+        })
+      : [];
+
+    // Create a Map for O(1) lookup
+    const technicianMap = new Map(
+      technicianData.map(tech => [
+        tech.id,
+        {
+          userId: tech.id,
+          name: `${tech.emp_fname} ${tech.emp_lname}`.trim(),
+          email: tech.emp_email || '',
+          department: tech.department || null,
+          empCode: tech.emp_code || null,
+          position: tech.post_des || null,
+          isActive: true
+        }
+      ])
+    );
+
+    console.log(`⚡ Batch fetched ${technicianData.length} technicians in 1 query (instead of ${requests.length} queries)`);
+
+    // Enhance requests with technician details using the Map (no database calls)
+    const enhancedRequests = requests.map(request => {
+      const formDataObj = request.formData as Record<string, any> || {};
+      const assignedTechnicianId = formDataObj.assignedTechnicianId;
+      
+      let assignedTechnician = null;
+      
+      if (assignedTechnicianId) {
+        const techId = parseInt(assignedTechnicianId);
+        if (!isNaN(techId)) {
+          assignedTechnician = technicianMap.get(techId) || null;
+        }
+      }
+      
+      return {
+        ...request,
+        assignedTechnician
+      };
+    });
+
     return NextResponse.json({ 
       success: true, 
-      requests,
+      requests: enhancedRequests,
       pagination: {
         page,
         limit,

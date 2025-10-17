@@ -317,7 +317,7 @@ export default function DashboardPage() {
                         <td className="py-2">Total</td>
                         <td className="text-center py-2">
                           <Link 
-                            href="/technician/requests?view=all&status=on_hold" 
+                            href="/technician/requests?view=all&status=on_hold&fromDashboard=true" 
                             className="text-red-600 hover:underline cursor-pointer"
                           >
                             {technicianStats.find(tech => tech.id === -999)?.onHold || 0}
@@ -325,7 +325,7 @@ export default function DashboardPage() {
                         </td>
                         <td className="text-center py-2">
                           <Link 
-                            href="/technician/requests?view=all&status=open" 
+                            href="/technician/requests?view=all&status=open&fromDashboard=true" 
                             className="text-blue-600 hover:underline cursor-pointer"
                           >
                             {technicianStats.find(tech => tech.id === -999)?.open || 0}
@@ -333,7 +333,7 @@ export default function DashboardPage() {
                         </td>
                         <td className="text-center py-2">
                           <Link 
-                            href="/technician/requests?view=all&overdue=true" 
+                            href="/technician/requests?view=all&overdue=true&fromDashboard=true" 
                             className="text-red-600 hover:underline cursor-pointer"
                           >
                             {technicianStats.find(tech => tech.id === -999)?.overdue || 0}

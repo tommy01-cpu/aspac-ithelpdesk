@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import { useRouter, useSearchParams, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
+import { format } from 'date-fns';
 import { 
   ArrowLeft, 
   Clock, 
@@ -35,7 +36,8 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { SessionWrapper } from '@/components/session-wrapper';
 import { toast } from '@/hooks/use-toast';
 import { getStatusColor, getPriorityColor, getApprovalStatusColor } from '@/lib/status-colors';
-import TechnicianName from '@/components/TechnicianName';
+import { RequestsFilterDialog, FilterValues } from '@/components/technician/requests-filter-dialog';
+import { X } from 'lucide-react';
 
 interface RequestData {
   id: number;
@@ -65,14 +67,16 @@ interface RequestData {
     description?: string;
     fields?: any[];
   };
-  // Assigned technician details
+  // Assigned technician details - fetched from users table via assignedTechnicianId
+  // This data comes from the database, NOT from formData, ensuring it's always current
   assignedTechnician?: {
-    id: number;
     userId: number;
-    displayName: string;
-    fullName: string;
-    email?: string;
-    department?: string;
+    name: string;          // from technician.displayName or user's full name
+    email: string;         // from users.emp_email
+    department: string | null;  // from users.department
+    empCode: string | null;     // from users.emp_code
+    position: string | null;    // from users.post_des
+    isActive: boolean;     // from technician.isActive
   };
   // User details from API (includes requester info)
   user?: {
@@ -298,10 +302,17 @@ export default function MyRequestsPage() {
   const [requests, setRequests] = useState<RequestData[]>([]);
   const [pagination, setPagination] = useState<PaginationData>({ total: 0, pages: 0, current: 1 });
   const [loading, setLoading] = useState(true);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   
-  // Initialize filters from URL parameters
+  // Filter dialog state
+  const [filterDialogOpen, setFilterDialogOpen] = useState(false);
+  const [activeFilters, setActiveFilters] = useState<FilterValues>({});
+  const [technicianNames, setTechnicianNames] = useState<Map<string, string>>(new Map());
+  const [requesterNames, setRequesterNames] = useState<Map<string, string>>(new Map());
+  const [departmentNames, setDepartmentNames] = useState<Map<string, string>>(new Map());
+  const [templateNames, setTemplateNames] = useState<Map<string, string>>(new Map());
+  const [categoryNames, setCategoryNames] = useState<Map<string, string>>(new Map());
+  
+  // Legacy filter states - kept for URL parameter compatibility
   const [statusFilter, setStatusFilter] = useState(() => {
     const statusParam = searchParams?.get('status');
     console.log('URL status parameter:', statusParam); // Debug log
@@ -333,30 +344,181 @@ export default function MyRequestsPage() {
   const [currentPage, setCurrentPage] = useState(1);
   
   // Check if user came from dashboard with specific filters (hide filter controls)
-  const isDashboardFilter = searchParams?.get('assignedToCurrentUser') === 'true' ||
-                           searchParams?.get('assignedTechnicianId') ||
+  // Only hide filters if explicitly coming from dashboard (fromDashboard=true)
+  const isDashboardFilter = searchParams?.get('fromDashboard') === 'true' ||
+                           searchParams?.get('assignedToCurrentUser') === 'true' ||
                            searchParams?.get('filter') === 'overdue' ||
                            searchParams?.get('filter') === 'due-today';
   
   // Simple view mode: my assigned requests vs all requests
-  const [viewMode, setViewMode] = useState<'assigned' | 'all'>('assigned');
+  // Initialize from URL if available, otherwise default to 'assigned'
+  const [viewMode, setViewMode] = useState<'assigned' | 'all'>(() => {
+    const urlView = searchParams?.get('view');
+    return (urlView === 'all' || urlView === 'assigned') ? urlView : 'assigned';
+  });
 
-  // Process URL parameters for filtering
+  // Filter handlers
+  const handleApplyFilters = (filters: FilterValues) => {
+    setActiveFilters(filters);
+    setCurrentPage(1); // Reset to first page when filters change
+    
+    // Update URL with filter parameters
+    const params = new URLSearchParams(searchParams?.toString() || '');
+    
+    // Clear old filter params (except view)
+    const keysToRemove = ['search', 'status', 'type', 'approvals', 'priority', 'assignedTechnicianId', 'requesterId', 'departmentId', 'templateId', 'categoryId', 'dateFrom', 'dateTo', 'dueFrom', 'dueTo', 'resolvedFrom', 'resolvedTo'];
+    keysToRemove.forEach(key => params.delete(key));
+    
+    // Add new filter params
+    if (filters.search) params.set('search', filters.search);
+    if (filters.status) params.set('status', filters.status);
+    if (filters.type) params.set('type', filters.type);
+    if (filters.approvalStatus) params.set('approvals', filters.approvalStatus);
+    if (filters.priority) params.set('priority', filters.priority);
+    if (filters.assignedTechnicianId) params.set('assignedTechnicianId', filters.assignedTechnicianId);
+    if (filters.requesterId) params.set('requesterId', filters.requesterId);
+    if (filters.departmentId) params.set('departmentId', filters.departmentId);
+    if (filters.templateId) params.set('templateId', filters.templateId);
+    if (filters.categoryId) params.set('categoryId', filters.categoryId);
+    if (filters.dateFrom) params.set('dateFrom', filters.dateFrom.toISOString().split('T')[0]);
+    if (filters.dateTo) params.set('dateTo', filters.dateTo.toISOString().split('T')[0]);
+    if (filters.dueFrom) params.set('dueFrom', filters.dueFrom.toISOString().split('T')[0]);
+    if (filters.dueTo) params.set('dueTo', filters.dueTo.toISOString().split('T')[0]);
+    if (filters.resolvedFrom) params.set('resolvedFrom', filters.resolvedFrom.toISOString().split('T')[0]);
+    if (filters.resolvedTo) params.set('resolvedTo', filters.resolvedTo.toISOString().split('T')[0]);
+    
+    // Reset to page 1
+    params.set('page', '1');
+    
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  const handleClearFilters = () => {
+    setActiveFilters({});
+    setCurrentPage(1);
+    
+    // Clear filter params from URL (keep only view)
+    const params = new URLSearchParams();
+    if (searchParams?.get('view')) {
+      params.set('view', searchParams.get('view')!);
+    }
+    params.set('page', '1');
+    
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  const handleRemoveFilter = (filterKey: keyof FilterValues) => {
+    setActiveFilters((prev) => {
+      const newFilters = { ...prev };
+      delete newFilters[filterKey];
+      return newFilters;
+    });
+    setCurrentPage(1);
+    
+    // Remove specific filter from URL
+    const params = new URLSearchParams(searchParams?.toString() || '');
+    
+    // Map filter keys to URL param names
+    const urlParamMap: Record<string, string> = {
+      search: 'search',
+      status: 'status',
+      type: 'type',
+      approvalStatus: 'approvals',
+      priority: 'priority',
+      assignedTechnicianId: 'assignedTechnicianId',
+      requesterId: 'requesterId',
+      departmentId: 'departmentId',
+      templateId: 'templateId',
+      categoryId: 'categoryId',
+      dateFrom: 'dateFrom',
+      dateTo: 'dateTo',
+      dueFrom: 'dueFrom',
+      dueTo: 'dueTo',
+      resolvedFrom: 'resolvedFrom',
+      resolvedTo: 'resolvedTo'
+    };
+    
+    const urlParam = urlParamMap[filterKey];
+    if (urlParam) {
+      params.delete(urlParam);
+    }
+    
+    params.set('page', '1');
+    
+    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+  };
+
+  // Count active filters for badge
+  const activeFilterCount = Object.keys(activeFilters).filter(
+    (key) => activeFilters[key as keyof FilterValues] !== undefined
+  ).length;
+
+  // Initialize activeFilters from URL parameters on mount/navigation
   useEffect(() => {
-    const urlStatus = searchParams?.get('status');
-    const urlAssignedTechnicianId = searchParams?.get('assignedTechnicianId');
-    const urlAssignedToCurrentUser = searchParams?.get('assignedToCurrentUser');
-    const urlFilter = searchParams?.get('filter');
+    if (!searchParams) return;
+    
+    const urlFilters: FilterValues = {};
+    
+    // Read all filter parameters from URL
+    const search = searchParams.get('search');
+    const status = searchParams.get('status');
+    const type = searchParams.get('type');
+    const approvalStatus = searchParams.get('approvals');
+    const priority = searchParams.get('priority');
+    const assignedTechnicianId = searchParams.get('assignedTechnicianId');
+    const requesterId = searchParams.get('requesterId');
+    const departmentId = searchParams.get('departmentId');
+    const templateId = searchParams.get('templateId');
+    const categoryId = searchParams.get('categoryId');
+    const dateFrom = searchParams.get('dateFrom');
+    const dateTo = searchParams.get('dateTo');
+    const dueFrom = searchParams.get('dueFrom');
+    const dueTo = searchParams.get('dueTo');
+    const resolvedFrom = searchParams.get('resolvedFrom');
+    const resolvedTo = searchParams.get('resolvedTo');
+    
+    // Populate urlFilters only with non-null values
+    if (search) urlFilters.search = search;
+    if (status && status !== 'all') urlFilters.status = status;
+    if (type && type !== 'all') urlFilters.type = type;
+    if (approvalStatus && approvalStatus !== 'ALL') urlFilters.approvalStatus = approvalStatus;
+    if (priority) urlFilters.priority = priority;
+    if (assignedTechnicianId) urlFilters.assignedTechnicianId = assignedTechnicianId;
+    if (requesterId) urlFilters.requesterId = requesterId;
+    if (departmentId) urlFilters.departmentId = departmentId;
+    if (templateId) urlFilters.templateId = templateId;
+    if (categoryId) urlFilters.categoryId = categoryId;
+    if (dateFrom) urlFilters.dateFrom = new Date(dateFrom);
+    if (dateTo) urlFilters.dateTo = new Date(dateTo);
+    if (dueFrom) urlFilters.dueFrom = new Date(dueFrom);
+    if (dueTo) urlFilters.dueTo = new Date(dueTo);
+    if (resolvedFrom) urlFilters.resolvedFrom = new Date(resolvedFrom);
+    if (resolvedTo) urlFilters.resolvedTo = new Date(resolvedTo);
+    
+    // Check if urlFilters is different from activeFilters before updating
+    const urlFiltersString = JSON.stringify(urlFilters);
+    const activeFiltersString = JSON.stringify(activeFilters);
+    
+    if (urlFiltersString !== activeFiltersString) {
+      console.log('🔄 Syncing filters from URL:', urlFilters);
+      setActiveFilters(urlFilters);
+    }
+  }, [searchParams]); // Run when searchParams changes (including on back navigation)
+
+  // Sync viewMode with URL parameter changes (from external navigation)
+  useEffect(() => {
     const urlView = searchParams?.get('view');
     
-    // Set view mode from URL parameter ONLY if explicitly set
-    // This prevents resetting viewMode when other params change
-    if (urlView === 'all') {
-      setViewMode('all');
-    } else if (urlView === 'assigned') {
-      setViewMode('assigned');
+    // Only update viewMode if URL parameter exists and is different from current state
+    if (urlView && (urlView === 'all' || urlView === 'assigned') && urlView !== viewMode) {
+      setViewMode(urlView);
     }
-    // If urlView is null/undefined, don't change the current viewMode
+  }, [searchParams?.get('view')]); // Only depend on the view parameter
+
+  // Process other URL parameters for filtering
+  useEffect(() => {
+    const urlStatus = searchParams?.get('status');
+    const urlFilter = searchParams?.get('filter');
     
     // Set status filter from URL
     if (urlStatus) {
@@ -377,37 +539,119 @@ export default function MyRequestsPage() {
     }
   }, [searchParams]);
 
-  // Debounce search term with faster response
+  // Fetch technician name when assignedTechnicianId filter is applied
   useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearchTerm(searchTerm);
-    }, 300); // Reduced from 500ms to 300ms for faster response
+    const fetchTechnicianName = async () => {
+      if (activeFilters.assignedTechnicianId && 
+          activeFilters.assignedTechnicianId !== 'unassigned' && 
+          !technicianNames.has(activeFilters.assignedTechnicianId)) {
+        try {
+          const response = await fetch('/api/technicians');
+          if (response.ok) {
+            const data = await response.json();
+            const nameMap = new Map<string, string>();
+            data.technicians?.forEach((tech: any) => {
+              nameMap.set(tech.userId.toString(), tech.displayName);
+            });
+            setTechnicianNames(nameMap);
+          }
+        } catch (error) {
+          console.error('Error fetching technician names:', error);
+        }
+      }
+    };
+    
+    fetchTechnicianName();
+  }, [activeFilters.assignedTechnicianId]);
 
-    return () => clearTimeout(timer);
-  }, [searchTerm]);
+  // Fetch names for other filters when applied
+  useEffect(() => {
+    const fetchFilterNames = async () => {
+      try {
+        // Fetch requester names
+        if (activeFilters.requesterId && !requesterNames.has(activeFilters.requesterId)) {
+          const response = await fetch('/api/users?limit=500');
+          if (response.ok) {
+            const data = await response.json();
+            const nameMap = new Map<string, string>();
+            data.users?.forEach((user: any) => {
+              nameMap.set(user.id.toString(), `${user.emp_fname} ${user.emp_lname}`.trim());
+            });
+            setRequesterNames(nameMap);
+          }
+        }
 
+        // Fetch department names
+        if (activeFilters.departmentId && !departmentNames.has(activeFilters.departmentId)) {
+          const response = await fetch('/api/departments');
+          if (response.ok) {
+            const data = await response.json();
+            const nameMap = new Map<string, string>();
+            data.departments?.forEach((dept: any) => {
+              nameMap.set(dept.id.toString(), dept.name);
+            });
+            setDepartmentNames(nameMap);
+          }
+        }
+
+        // Fetch template names
+        if (activeFilters.templateId && !templateNames.has(activeFilters.templateId)) {
+          const response = await fetch('/api/templates?limit=200');
+          if (response.ok) {
+            const data = await response.json();
+            const nameMap = new Map<string, string>();
+            data.templates?.forEach((template: any) => {
+              nameMap.set(template.id.toString(), template.name);
+            });
+            setTemplateNames(nameMap);
+          }
+        }
+
+        // Fetch category names
+        if (activeFilters.categoryId && !categoryNames.has(activeFilters.categoryId)) {
+          const response = await fetch('/api/categories');
+          if (response.ok) {
+            const data = await response.json();
+            const nameMap = new Map<string, string>();
+            data.categories?.forEach((category: any) => {
+              nameMap.set(category.id.toString(), category.name);
+            });
+            setCategoryNames(nameMap);
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching filter names:', error);
+      }
+    };
+
+    fetchFilterNames();
+  }, [activeFilters.requesterId, activeFilters.departmentId, activeFilters.templateId, activeFilters.categoryId]);
+
+  // Fetch requests - only when necessary dependencies change
   useEffect(() => {
     if (session) {
-      console.log('Session user:', session.user); // Debug log
-      console.log('Current viewMode:', viewMode); // Debug log
-      console.log('Current statusFilter:', statusFilter); // Debug log
-      console.log('Current URL params:', Object.fromEntries(searchParams?.entries() || [])); // Debug log
+      console.log('🔄 Fetching requests with:', {
+        viewMode,
+        currentPage,
+        statusFilter,
+        typeFilter,
+        activeFilters,
+        urlParams: Object.fromEntries(searchParams?.entries() || [])
+      });
       fetchRequests();
     }
-  }, [session, currentPage, viewMode, statusFilter, typeFilter, searchParams]); // Removed debouncedSearchTerm and approvalStatusFilter since we're doing client-side filtering
+  }, [session, currentPage, viewMode, statusFilter, typeFilter, activeFilters]); // Removed searchParams dependency to prevent double-fetch
 
   const fetchRequests = async () => {
     try {
       setLoading(true);
       
-      // Build query parameters based on filter mode
-      let queryParams = `page=${currentPage}&limit=100`;
+      // Build query parameters based on current viewMode state (not URL)
+      let queryParams = `page=${currentPage}&limit=25`;
       
-      // Always read view mode from URL first, fallback to state
-      const urlView = searchParams?.get('view');
-      const currentViewMode = urlView || viewMode;
+      console.log('📍 Fetching with viewMode:', viewMode);
       
-      if (currentViewMode === 'assigned') {
+      if (viewMode === 'assigned') {
         // Get URL filtering parameters for technician-specific filtering
         const urlStatus = searchParams?.get('status');
         const urlFilter = searchParams?.get('filter');
@@ -439,23 +683,64 @@ export default function MyRequestsPage() {
         }
       }
       
-      // Add approval status filter if specified
-      // Remove approval status filter from API call since we're doing client-side filtering
-      // if (approvalStatusFilter && approvalStatusFilter !== 'ALL') {
-      //   queryParams += `&approvals=${approvalStatusFilter}`;
-      // }
+      // Add active filters from dialog
+      if (activeFilters.status) {
+        queryParams += `&status=${activeFilters.status}`;
+      }
+      if (activeFilters.type) {
+        queryParams += `&type=${activeFilters.type}`;
+      }
+      if (activeFilters.approvalStatus) {
+        queryParams += `&approvals=${activeFilters.approvalStatus}`;
+      }
+      if (activeFilters.priority) {
+        queryParams += `&priority=${activeFilters.priority}`;
+      }
+      if (activeFilters.assignedTechnicianId) {
+        queryParams += `&assignedTechnicianId=${activeFilters.assignedTechnicianId}`;
+      }
+      if (activeFilters.requesterId) {
+        queryParams += `&requesterId=${activeFilters.requesterId}`;
+      }
+      if (activeFilters.departmentId) {
+        queryParams += `&departmentId=${activeFilters.departmentId}`;
+      }
+      if (activeFilters.templateId) {
+        queryParams += `&templateId=${activeFilters.templateId}`;
+      }
+      if (activeFilters.categoryId) {
+        queryParams += `&categoryId=${activeFilters.categoryId}`;
+      }
+      if (activeFilters.dateFrom) {
+        queryParams += `&dateFrom=${activeFilters.dateFrom.toISOString()}`;
+      }
+      if (activeFilters.dateTo) {
+        queryParams += `&dateTo=${activeFilters.dateTo.toISOString()}`;
+      }
+      if (activeFilters.dueFrom) {
+        queryParams += `&dueFrom=${activeFilters.dueFrom.toISOString()}`;
+      }
+      if (activeFilters.dueTo) {
+        queryParams += `&dueTo=${activeFilters.dueTo.toISOString()}`;
+      }
+      if (activeFilters.resolvedFrom) {
+        queryParams += `&resolvedFrom=${activeFilters.resolvedFrom.toISOString()}`;
+      }
+      if (activeFilters.resolvedTo) {
+        queryParams += `&resolvedTo=${activeFilters.resolvedTo.toISOString()}`;
+      }
       
-      // Remove search term from API call since we're doing client-side filtering
-      // if (debouncedSearchTerm.trim()) {
-      //   queryParams += `&search=${encodeURIComponent(debouncedSearchTerm.trim())}`;
-      // }
+      // Add search term
+      if (activeFilters.search && activeFilters.search.trim()) {
+        queryParams += `&search=${encodeURIComponent(activeFilters.search.trim())}`;
+      }
+      
+      // Choose the API endpoint based on current viewMode state
+      const apiEndpoint = viewMode === 'all' ? '/api/requests' : '/api/technician/requests';
       
       console.log('🔍 Final query params:', queryParams);
-      console.log('📍 View Mode:', currentViewMode);
-      console.log('🌐 API Endpoint:', currentViewMode === 'all' ? '/api/requests' : '/api/technician/requests');
+      console.log('🌐 API Endpoint:', apiEndpoint);
       
-      // Choose the API endpoint based on view mode
-      const apiEndpoint = currentViewMode === 'all' ? '/api/requests' : '/api/technician/requests';
       const response = await fetch(`${apiEndpoint}?${queryParams}`);
       
       if (!response.ok) {
@@ -477,57 +762,9 @@ export default function MyRequestsPage() {
     }
   };
 
+  // No longer needed - using server-side filtering
   // Apply client-side filtering similar to requests/view page
-  const filteredRequests = requests.filter(request => {
-    const matchesSearch = debouncedSearchTerm === '' || 
-      (request.templateName && request.templateName.toLowerCase().includes(debouncedSearchTerm.toLowerCase())) ||
-      request.id.toString().includes(debouncedSearchTerm) ||
-      (request.formData?.['8'] && request.formData['8'].toLowerCase().includes(debouncedSearchTerm.toLowerCase())) ||
-      (request.formData?.['9'] && request.formData['9'].toLowerCase().includes(debouncedSearchTerm.toLowerCase())) ||
-      (request.user && `${request.user.emp_fname} ${request.user.emp_lname}`.toLowerCase().includes(debouncedSearchTerm.toLowerCase()));
-    
-    // Skip status filtering when we have special filters like 'overdue' from URL
-    const urlFilter = searchParams?.get('filter');
-    const matchesStatus = statusFilter === 'all' || urlFilter || request.status === statusFilter;
-    
-    // Check type filter - get type from formData[4] first, then fallback to request.type
-    const requestType = (request.formData?.['4']?.toLowerCase() || request.type?.toLowerCase() || 'service');
-    const filterType = typeFilter.toLowerCase();
-    const matchesType = typeFilter === 'all' || requestType === filterType;
-    
-    // Check approval status filter
-    const { status: currentApprovalStatus } = getCurrentApprovalStatus(request.approvals);
-    const matchesApprovalStatus = approvalStatusFilter === 'ALL' || currentApprovalStatus === approvalStatusFilter;
-
-    // Check special filters (overdue, due-today)
-    let matchesSpecialFilter = true;
-    
-    if (urlFilter && (urlFilter === 'overdue' || urlFilter === 'due-today')) {
-      // Only check for open/on_hold requests for these filters
-      if (request.status !== 'open' && request.status !== 'on_hold') {
-        matchesSpecialFilter = false;
-      } else if (request.formData?.slaDueDate) {
-        const dueDate = new Date(request.formData.slaDueDate);
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const tomorrow = new Date(today);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        
-        if (urlFilter === 'overdue') {
-          // Overdue: due date is before today
-          matchesSpecialFilter = dueDate < today;
-        } else if (urlFilter === 'due-today') {
-          // Due today: due date is today
-          matchesSpecialFilter = dueDate >= today && dueDate < tomorrow;
-        }
-      } else {
-        // If no due date, don't match these filters
-        matchesSpecialFilter = false;
-      }
-    }
-
-    return matchesSearch && matchesStatus && matchesType && matchesApprovalStatus && matchesSpecialFilter;
-  });
+  const filteredRequests = requests; // Direct pass-through since API handles filtering
 
   const getStatusIcon = (status: string) => {
     switch (status.toLowerCase()) {
@@ -560,11 +797,6 @@ export default function MyRequestsPage() {
   const handlePageChange = (page: number) => {
     setCurrentPage(page);
   };
-
-  // Reset to page 1 when filters change
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [viewMode, statusFilter, typeFilter, approvalStatusFilter, debouncedSearchTerm]);
 
   if (loading) {
     return (
@@ -675,7 +907,7 @@ export default function MyRequestsPage() {
                   <div className="flex-shrink-0">
                     {/* Enhanced Filters */}
                     <div className="flex flex-col gap-3">
-                      {/* View Mode Filters + Search Row */}
+                      {/* View Mode + Search + Filter Button Row */}
                       <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
                         {/* View Mode Filters - Responsive */}
                         <div className="flex items-center gap-2">
@@ -683,7 +915,9 @@ export default function MyRequestsPage() {
                           <Select 
                             value={viewMode} 
                             onValueChange={(value: 'assigned' | 'all') => {
-                              // Update state
+                              console.log('🔄 View mode changing from', viewMode, 'to', value);
+                              
+                              // Update state immediately
                               setViewMode(value);
                               
                               // Update URL to preserve filter when navigating
@@ -704,86 +938,195 @@ export default function MyRequestsPage() {
                         
                         <div className="hidden sm:block w-px h-6 bg-gray-300 mx-1"></div>
                         
-                        {/* Search Input */}
-                        <div className="relative flex-1">
-                          <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 h-4 w-4" />
-                          <Input
-                            placeholder="Search by ID, subject, description, or requester..."
-                            value={searchTerm}
-                            onChange={(e) => setSearchTerm(e.target.value)}
-                            onBlur={() => {
-                              // Trigger immediate search on blur if there's a difference
-                              if (searchTerm !== debouncedSearchTerm) {
-                                setDebouncedSearchTerm(searchTerm);
-                              }
-                            }}
-                            className="pl-10 bg-white/50"
-                          />
-                        </div>
+                        {/* Add Filter Button */}
+                        <Button
+                          onClick={() => setFilterDialogOpen(true)}
+                          variant="outline"
+                          className="bg-white/50 relative flex-1 sm:flex-initial"
+                        >
+                          <Filter className="h-4 w-4 mr-2" />
+                          <span className="hidden sm:inline">Filters & Search</span>
+                          <span className="sm:hidden">Filter</span>
+                          {activeFilterCount > 0 && (
+                            <span className="ml-2 bg-blue-600 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center">
+                              {activeFilterCount}
+                            </span>
+                          )}
+                        </Button>
                       </div>
                       
-                      {/* Other Filters - Mobile Responsive */}
-                      <div className="grid grid-cols-2 sm:flex gap-2">
-                        <Select value={statusFilter} onValueChange={setStatusFilter}>
-                          <SelectTrigger className="bg-white/50 text-sm">
-                            <SelectValue placeholder="Status" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="all">All Status</SelectItem>
-                            <SelectItem value="for_approval">For Approval</SelectItem>
-                            <SelectItem value="open">Open</SelectItem>
-                            <SelectItem value="on_hold">On Hold</SelectItem>
-                            <SelectItem value="resolved">Resolved</SelectItem>
-                            <SelectItem value="closed">Closed</SelectItem>
-                            <SelectItem value="cancelled">Cancelled</SelectItem>
-                          </SelectContent>
-                        </Select>
-
-                        <Select value={typeFilter} onValueChange={setTypeFilter}>
-                          <SelectTrigger className="bg-white/50 text-sm">
-                            <SelectValue placeholder="Type" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="all">All Types</SelectItem>
-                            <SelectItem value="service">Service</SelectItem>
-                            <SelectItem value="incident">Incident</SelectItem>
-                          </SelectContent>
-                        </Select>
-
-                        <Select value={approvalStatusFilter} onValueChange={setApprovalStatusFilter}>
-                          <SelectTrigger className="col-span-2 sm:col-span-1 bg-white/50 text-sm">
-                            <SelectValue placeholder="Approval Status" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="ALL">All Approvals</SelectItem>
-                            <SelectItem value="pending_approval">Pending Approval</SelectItem>
-                            <SelectItem value="for_clarification">For Clarification</SelectItem>
-                            <SelectItem value="approved">Approved</SelectItem>
-                            <SelectItem value="rejected">Rejected</SelectItem>
-                          </SelectContent>
-                        </Select>
-                      </div>
+                      {/* Active Filter Chips */}
+                      {activeFilterCount > 0 && (
+                        <div className="flex flex-wrap gap-2 items-center">
+                          <span className="text-sm text-gray-600">Active Filters:</span>
+                          {activeFilters.search && (
+                            <Badge variant="secondary" className="gap-1">
+                              Search: "{activeFilters.search}"
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('search')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.status && (
+                            <Badge variant="secondary" className="gap-1">
+                              Status: {capitalizeWords(activeFilters.status)}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('status')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.type && (
+                            <Badge variant="secondary" className="gap-1">
+                              Type: {capitalizeWords(activeFilters.type)}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('type')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.approvalStatus && (
+                            <Badge variant="secondary" className="gap-1">
+                              Approval: {capitalizeWords(activeFilters.approvalStatus)}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('approvalStatus')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.priority && (
+                            <Badge variant="secondary" className="gap-1">
+                              Priority: {capitalizeWords(activeFilters.priority)}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('priority')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.assignedTechnicianId && (
+                            <Badge variant="secondary" className="gap-1">
+                              Technician: {activeFilters.assignedTechnicianId === 'unassigned' 
+                                ? 'Unassigned' 
+                                : (technicianNames.get(activeFilters.assignedTechnicianId) || `ID: ${activeFilters.assignedTechnicianId}`)}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('assignedTechnicianId')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.requesterId && (
+                            <Badge variant="secondary" className="gap-1">
+                              Requester: {requesterNames.get(activeFilters.requesterId) || `ID: ${activeFilters.requesterId}`}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('requesterId')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.departmentId && (
+                            <Badge variant="secondary" className="gap-1">
+                              Department: {departmentNames.get(activeFilters.departmentId) || `ID: ${activeFilters.departmentId}`}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('departmentId')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.templateId && (
+                            <Badge variant="secondary" className="gap-1">
+                              Template: {templateNames.get(activeFilters.templateId) || `ID: ${activeFilters.templateId}`}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('templateId')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.categoryId && (
+                            <Badge variant="secondary" className="gap-1">
+                              Category: {categoryNames.get(activeFilters.categoryId) || `ID: ${activeFilters.categoryId}`}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('categoryId')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.dateFrom && (
+                            <Badge variant="secondary" className="gap-1">
+                              From: {format(activeFilters.dateFrom, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('dateFrom')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.dateTo && (
+                            <Badge variant="secondary" className="gap-1">
+                              To: {format(activeFilters.dateTo, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('dateTo')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.dueFrom && (
+                            <Badge variant="secondary" className="gap-1">
+                              Due From: {format(activeFilters.dueFrom, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('dueFrom')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.dueTo && (
+                            <Badge variant="secondary" className="gap-1">
+                              Due To: {format(activeFilters.dueTo, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('dueTo')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.resolvedFrom && (
+                            <Badge variant="secondary" className="gap-1">
+                              Resolved From: {format(activeFilters.resolvedFrom, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('resolvedFrom')}
+                              />
+                            </Badge>
+                          )}
+                          {activeFilters.resolvedTo && (
+                            <Badge variant="secondary" className="gap-1">
+                              Resolved To: {format(activeFilters.resolvedTo, 'MMM dd, yyyy')}
+                              <X
+                                className="h-3 w-3 cursor-pointer hover:text-red-600"
+                                onClick={() => handleRemoveFilter('resolvedTo')}
+                              />
+                            </Badge>
+                          )}
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={handleClearFilters}
+                            className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                          >
+                            Clear All
+                          </Button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
-                
-                {/* Show search only when filters are hidden */}
-                {isDashboardFilter && (
-                  <div className="flex-shrink-0">
-                    <div className="relative">
-                      <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 h-4 w-4" />
-                      <Input
-                        placeholder="Search by ID, subject, description, or requester..."
-                        value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
-                        onBlur={() => {
-                          // Trigger immediate search on blur if there's a difference
-                          if (searchTerm !== debouncedSearchTerm) {
-                            setDebouncedSearchTerm(searchTerm);
-                          }
-                        }}
-                        className="pl-10 bg-white/50"
-                      />
+
+                {/* Request Count Display - Only show when there's no pagination */}
+                {filteredRequests.length > 0 && pagination.pages <= 1 && (
+                  <div className="flex items-center justify-between px-4 py-2 bg-white/50 border border-slate-200/60 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <FileText className="h-4 w-4 text-slate-500" />
+                      <span className="text-sm font-medium text-slate-700">
+                        Showing {filteredRequests.length} {filteredRequests.length === 1 ? 'request' : 'requests'}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -798,7 +1141,7 @@ export default function MyRequestsPage() {
                           <FileText className="h-12 w-12 mx-auto text-slate-400 mb-4" />
                           <p className="text-slate-600 mb-2">No requests found</p>
                           <p className="text-sm text-slate-500">
-                            {debouncedSearchTerm || statusFilter !== 'all' || typeFilter !== 'all' || approvalStatusFilter !== 'ALL'
+                            {activeFilterCount > 0
                               ? 'Try adjusting your filters or search terms'
                               : 'Create your first request to get started'
                             }
@@ -984,10 +1327,11 @@ export default function MyRequestsPage() {
                                     <div className="flex items-center gap-1 leading-tight">
                                       <User className="h-3 w-3 text-gray-500 flex-shrink-0" />
                                       <span className="text-sm break-words">
-                                        <TechnicianName 
-                                          technicianId={request.formData?.assignedTechnicianId} 
-                                          fallback="-" 
-                                        />
+                                        {request.assignedTechnician ? (
+                                          <span title={`${request.assignedTechnician.email}\n${request.assignedTechnician.department || ''}`}>
+                                            {request.assignedTechnician.name}
+                                          </span>
+                                        ) : "-"}
                                       </span>
                                     </div>
                                   </Link>
@@ -1118,10 +1462,11 @@ export default function MyRequestsPage() {
                                   <div>
                                     <span className="text-gray-500">Assigned To:</span>
                                     <p className="font-medium text-gray-900 truncate">
-                                      <TechnicianName 
-                                        technicianId={request.formData?.assignedTechnicianId} 
-                                        fallback="-" 
-                                      />
+                                      {request.assignedTechnician ? (
+                                        <span title={`${request.assignedTechnician.email}\n${request.assignedTechnician.department || ''}`}>
+                                          {request.assignedTechnician.name}
+                                        </span>
+                                      ) : "-"}
                                     </p>
                                   </div>
                                 </div>
@@ -1139,7 +1484,7 @@ export default function MyRequestsPage() {
                   <div className="flex-shrink-0 bg-white/70 backdrop-blur-sm border border-slate-200/60 rounded-lg p-4">
                     <div className="flex items-center justify-between">
                       <p className="text-sm text-slate-600">
-                        Showing {((currentPage - 1) * 100) + 1} to {Math.min(currentPage * 100, pagination.total)} of {pagination.total} requests
+                        Showing {((currentPage - 1) * 25) + 1} to {Math.min(currentPage * 25, pagination.total)} of {pagination.total} requests
                       </p>
                       <div className="flex items-center gap-2">
                         <Button
@@ -1241,6 +1586,15 @@ export default function MyRequestsPage() {
           </div>
         </div>
       </div>
+
+      {/* Filter Dialog */}
+      <RequestsFilterDialog
+        open={filterDialogOpen}
+        onOpenChange={setFilterDialogOpen}
+        currentFilters={activeFilters}
+        onApplyFilters={handleApplyFilters}
+        onClearFilters={handleClearFilters}
+      />
     </SessionWrapper>
   );
 }
